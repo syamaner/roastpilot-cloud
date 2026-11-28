@@ -126,3 +126,55 @@ it("imports silently without a process entry and restores process state", async 
     stderr.mockRestore();
   }
 });
+
+it("dispatches through the instrumented direct entry and writes the exact verdict", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "c4-capture-dispatch-"));
+  const argv = process.argv;
+  const exit = process.exitCode;
+  const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  try {
+    const evidence = join(directory, "evidence.json");
+    const manifest = join(directory, "manifest");
+    const bytes = canonical(fixture());
+    writeFileSync(evidence, bytes);
+    writeFileSync(manifest, manifestBytes);
+    vi.resetModules();
+    process.argv = [process.execPath, join(process.cwd(), entry), ...args(evidence, manifest)];
+    process.exitCode = undefined;
+    await import("../scripts/c4/capture-evidence-cli.mts");
+    expect(stdout.mock.calls).toEqual([[
+      JSON.stringify({ verdict: "evidence_structurally_complete", capture: hash(bytes) }) + "\n",
+    ]]);
+    expect(stderr.mock.calls).toEqual([[""]]);
+    expect(process.exitCode).toBe(0);
+  } finally {
+    process.argv = argv;
+    process.exitCode = exit;
+    stdout.mockRestore();
+    stderr.mockRestore();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("imports silently with a missing process entry path", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "c4-capture-import-"));
+  const argv = process.argv;
+  const exit = process.exitCode;
+  const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  try {
+    vi.resetModules();
+    process.argv = [process.execPath, join(directory, "absent.mts")];
+    await import("../scripts/c4/capture-evidence-cli.mts");
+    expect(stdout).not.toHaveBeenCalled();
+    expect(stderr).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(exit);
+  } finally {
+    process.argv = argv;
+    process.exitCode = exit;
+    stdout.mockRestore();
+    stderr.mockRestore();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
