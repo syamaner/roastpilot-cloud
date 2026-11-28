@@ -213,6 +213,15 @@ the documented owner role `ROASTPILOT_ADMIN`, the explicitly selected source
 database `<source_db>` and the `APP` schema. Before any capture command or
 `BEGIN`, verify those exact values with `CURRENT_ROLE()`, `CURRENT_DATABASE()`
 and `CURRENT_SCHEMA()`. Stop on a mismatch or any missing or uncertain result.
+Include `CURRENT_SESSION()` alongside those three values in ordinal 1's single
+context-check SELECT:
+
+```sql
+SELECT CURRENT_ROLE() AS role, CURRENT_DATABASE() AS database, CURRENT_SCHEMA() AS schema, CURRENT_SESSION() AS session_id;
+```
+
+Retain its query ID and exact displayed session value in the protected transcript;
+derive the portable session reference from that value.
 In the verified session, acquire the shared gate and record S0 before selecting
 the single snapshot timestamp below. Keep
 that transaction open through all eight unloads, counts, profiles and S1. Keep
@@ -239,6 +248,7 @@ SET backup_s0_txn = (SELECT CURRENT_TRANSACTION());
 SET backup_s0_seq = (SELECT write_seq FROM app.cloud_sync_coordination WHERE lock_name = 'cloud_sync_writer');
 SELECT $backup_s0_txn AS transaction_id, $backup_s0_seq AS write_seq, 'S0' AS boundary;
 SET backup_snapshot_ts = CURRENT_TIMESTAMP();
+SELECT CURRENT_SESSION() AS session_id, CURRENT_TRANSACTION() AS transaction_id, $backup_snapshot_ts AS snapshot_ts;
 COPY INTO @<approved_backup_stage>/<backup_id>/tables/cloud_roasts/
   FROM (SELECT * FROM app.cloud_roasts AT(TIMESTAMP => $backup_snapshot_ts))
   FILE_FORMAT=(TYPE=PARQUET COMPRESSION=SNAPPY) HEADER=TRUE OVERWRITE=FALSE DETAILED_OUTPUT=TRUE;
@@ -270,6 +280,16 @@ COPY INTO @<approved_backup_stage>/<backup_id>/tables/cloud_roast_field_revision
   FROM (SELECT * FROM app.cloud_roast_field_revisions AT(TIMESTAMP => $backup_snapshot_ts))
   FILE_FORMAT=(TYPE=PARQUET COMPRESSION=SNAPPY) HEADER=TRUE OVERWRITE=FALSE DETAILED_OUTPUT=TRUE;
 ```
+
+The observational SELECT immediately after the snapshot SET and before the first
+COPY is separate protected evidence between ordinals 8 and 9, not a new portable
+ordinal. Retain its distinct query ID, its position and all three exact displayed
+values in the protected transcript. Confirm its session equals ordinal 1's session
+and its transaction equals S0. Derive the snapshot reference from its exact displayed
+timestamp using the existing framing in the capture qualification procedure. G1's
+transcript check must account for this observation and demonstrate transaction
+continuity across it, SET and every unload. Missing, ambiguous or mismatched
+evidence leaves the capture unqualified under the existing rejection rules.
 
 Capture counts at that same point and record `$backup_snapshot_ts`:
 

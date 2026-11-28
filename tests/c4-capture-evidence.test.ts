@@ -387,3 +387,61 @@ it("rejects exact sums outside the safe integer range without rounding", () => {
   input.exports[1].files[1].rows = 1;
   expect(verifyCaptureEvidence(canonical(input), expected)).toEqual({ verdict: "evidence_rejected", reason: "row_mismatch" });
 });
+
+it("rejects a canonical listing split that preserves the combined path and size", () => {
+  const input = fixture();
+  const entry = input.listing[0];
+  const originalPath = entry.location + entry.name;
+  const originalSize = entry.bytes;
+  entry.location += entry.name[0];
+  entry.name = entry.name.slice(1);
+  expect(entry.location + entry.name).toBe(originalPath);
+  expect(entry.bytes).toBe(originalSize);
+  expect(verifyCaptureEvidence(canonical(input), expected)).toEqual({ verdict: "evidence_rejected", reason: "inventory_mismatch" });
+});
+
+it.each([
+  ["wrong table", (input: ReturnType<typeof fixture>) => { input.statements[8].table = "roast_telemetry"; }],
+  ["wrong ordinal", (input: ReturnType<typeof fixture>) => { input.statements[8].ordinal = 0; }],
+  ["short sequence", (input: ReturnType<typeof fixture>) => { input.statements.pop(); }],
+  ["long sequence", (input: ReturnType<typeof fixture>) => {
+    input.statements.push({ ...input.statements[26], ordinal: 28, query: ref(999) });
+  }],
+] as const)("rejects statement sequence with %s", (_name, mutate) => {
+  const input = fixture();
+  mutate(input);
+  expect(verifyCaptureEvidence(canonical(input), expected)).toEqual({ verdict: "evidence_rejected", reason: "statement_sequence" });
+});
+
+it.each([8, 9, 22, 23])("rejects invalid association metadata at ordinal %i", (ordinal) => {
+  for (const key of ["session", "transaction", "snapshot"] as const) {
+    const input = fixture();
+    input.statements[ordinal - 1][key] = ref(999);
+    expect(verifyCaptureEvidence(canonical(input), expected)).toEqual({ verdict: "evidence_rejected", reason: "statement_binding" });
+    if (ordinal === 9 || ordinal === 22) {
+      const missing = fixture();
+      missing.statements[ordinal - 1][key] = null;
+      expect(verifyCaptureEvidence(canonical(missing), expected)).toEqual({ verdict: "evidence_rejected", reason: "statement_binding" });
+    }
+  }
+});
+
+it.each([0, 1, 2])("rejects excessive wrong_type_count for profile %i", (index) => {
+  const input = fixture();
+  input.profiles[index].wrong_type_count = input.profiles[index].rows_covered + 1;
+  expect(verifyCaptureEvidence(canonical(input), expected)).toEqual({ verdict: "evidence_rejected", reason: "profile_mismatch" });
+});
+
+it.each([0, 1, 2, 3, 4, 5])("rejects excessive summary path count %i", (index) => {
+  const input = fixture();
+  input.profiles[0].paths[index].count = input.profiles[0].rows_covered + 1;
+  expect(verifyCaptureEvidence(canonical(input), expected)).toEqual({ verdict: "evidence_rejected", reason: "profile_mismatch" });
+});
+
+it.each(["statements", "counts", "exports", "reference_keys"] as const)("rejects unsorted %s array", (key) => {
+  const input: ReturnType<typeof fixture> = JSON.parse(new TextDecoder().decode(canonical(fixture())));
+  const canonicalBytes = encode(input);
+  expect(verifyCaptureEvidence(canonicalBytes, expected)).toEqual({ verdict: "evidence_structurally_complete", capture: hash(canonicalBytes) });
+  input[key].reverse();
+  expect(verifyCaptureEvidence(encode(input), expected)).toEqual({ verdict: "evidence_rejected", reason: "not_canonical" });
+});

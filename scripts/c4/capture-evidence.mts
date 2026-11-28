@@ -115,7 +115,7 @@ const sameBytes = (left: Uint8Array, right: Uint8Array) =>
   left.length === right.length && left.every((value, index) => value === right[index]);
 const hasDuplicate = (values: readonly string[]) => new Set(values).size !== values.length;
 const sameTables = (values: readonly string[]) => values.length === TABLES.length && values.every((value, i) => value === TABLES[i]);
-const fileKey = (file: { location: string; name: string }) => file.location + file.name;
+const fileKey = (file: { location: string; name: string }) => JSON.stringify([file.location, file.name]);
 const sameKeySet = (left: string[], right: string[]) => {
   const a = new Set(left);
   const b = new Set(right);

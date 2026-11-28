@@ -86,3 +86,37 @@ it("RB-9 keeps secrets and raw identifiers outside portable evidence and leaves 
   expect(qualification).not.toMatch(/(?:record|include|store) credentials|G[1-6] (?:is|has been) qualified|cloud sync is on/i);
   expect(qualification).toContain("Structural completion leaves G1 qualification and operator corroboration pending.");
 });
+
+it("pins ordinal 1's single pre-BEGIN context and session query", () => {
+  const capture = section(backup, "## Export procedure");
+  const contextSql = "SELECT CURRENT_ROLE() AS role, CURRENT_DATABASE() AS database, CURRENT_SCHEMA() AS schema, CURRENT_SESSION() AS session_id;";
+  expect(capture.split(contextSql)).toHaveLength(2);
+  expect(capture.indexOf(contextSql)).toBeLessThan(capture.indexOf("BEGIN;"));
+  expect(capture).toContain("ordinal 1's single");
+  expect(capture).toContain("Retain its query ID and exact displayed session value in the protected transcript;");
+  expect(capture).toContain("derive the portable session reference from that value.");
+  expect(qualification).toContain("ordinal 1's single context-check SELECT, including CURRENT_SESSION()");
+  expect(qualification).toContain("derive the session reference from that value.");
+});
+
+it("pins the separate snapshot observation immediately between SET and first COPY", () => {
+  const capture = section(backup, "## Export procedure");
+  const observation = "SELECT CURRENT_SESSION() AS session_id, CURRENT_TRANSACTION() AS transaction_id, $backup_snapshot_ts AS snapshot_ts;";
+  expect(capture.split(observation)).toHaveLength(2);
+  expect(capture).toContain("SET backup_snapshot_ts = CURRENT_TIMESTAMP();\n" + observation
+    + "\nCOPY INTO @<approved_backup_stage>/<backup_id>/tables/cloud_roasts/");
+  expect(capture).toContain("separate protected evidence between ordinals 8 and 9, not a new portable\nordinal.");
+  expect(capture).toContain("Retain its distinct query ID, its position and all three exact displayed\nvalues in the protected transcript.");
+  expect(capture).toContain("Confirm its session equals ordinal 1's session\nand its transaction equals S0.");
+  expect(capture).toContain("Derive the snapshot reference from its exact displayed\ntimestamp using the existing framing");
+  expect(capture).toContain("demonstrate transaction\ncontinuity across it, SET and every unload.");
+  expect(capture).toContain("Missing, ambiguous or mismatched\nevidence leaves the capture unqualified under the existing rejection rules.");
+  expect(qualification).toContain("Retain 27 distinct observed query references in order.");
+  expect(qualification).toContain("distinct query ID (different from all 27 ordinal query IDs)");
+  expect(qualification).toContain("its position between those statements and its three exact displayed values in the protected transcript.");
+  expect(qualification).toContain("Confirm the session matches ordinal 1 and the transaction matches S0.");
+  expect(qualification).toContain("Derive the snapshot reference from the exact displayed timestamp using the existing framing.");
+  expect(qualification).toContain("the portable sequence remains 27 ordinals, and no extra statement or fields are added to the portable record.");
+  expect(qualification).toContain("G1's transcript check must account for the observation and demonstrate transaction continuity across it, SET and all unloads.");
+  expect(qualification).toContain("Missing, ambiguous or mismatched evidence leaves the capture unqualified under the existing rejection rules.");
+});
