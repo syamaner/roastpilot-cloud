@@ -43,7 +43,7 @@ single-quoted, as Snowflake permits, but quoting does not replace validation.
 ## Export principal
 
 The expected owner role is `ROASTPILOT_ADMIN`. Exact ownership is
-`[VERIFY-LIVE]`: as `ACCOUNTADMIN`, inspect the schema, all five tables and the
+`[VERIFY-LIVE]`: as `ACCOUNTADMIN`, inspect the schema, all eight captured tables and the
 stage; stop if the owner is unknown or differs.
 
 ```sql
@@ -53,7 +53,7 @@ SHOW OBJECTS IN SCHEMA <source_db>.APP;
 SHOW STAGES IN SCHEMA <source_db>.APP;
 ```
 
-Accept only the exact `<source_db>.APP` schema row, the five named table rows
+Accept only the exact `<source_db>.APP` schema row, the eight named table rows
 and the exact `ROAST_ARTIFACTS` stage row. All must show the expected owner
 before switching roles; stop if any owner differs, is missing or is unknown.
 
@@ -99,11 +99,16 @@ writes through the owner-rights `app.upsert_roast` and
 | `app.roast_artifacts` | Base table | Child rows containing `stage_path`; distinct from the stage. |
 | `app.tasting_reviews` | Base table | Child rows; contains optional PII and nullable IP hashes. |
 | `app.reference_roast_summaries` | Base table | Derived aggregate; export for evidence, recompute on restore. |
+| `app.cloud_sync_coordination` | Protocol table | Single writer-coordination row; exported as capture evidence and never restored. The target's pre-provisioned `cloud_sync_writer` row is used instead. |
+| `app.cloud_roast_tombstones` | Protocol table | Permanent minimal deletion identity and order; restored. |
+| `app.cloud_roast_field_revisions` | Protocol table | Per-field accepted revision and acknowledgement state; restored. |
 | `@app.roast_artifacts` | Internal stage | `SNOWFLAKE_SSE` files under `<run_id>/`, distinct from table rows. |
 
 The row graph is `app.cloud_roasts` parent to telemetry, artifact rows and
 reviews. Snowflake does not enforce foreign keys. Stage files and
 `app.roast_artifacts` rows are a separate pair to capture and restore together.
+
+Eight tables are exported in one coordinated capture. A restore target's seven data tables must be empty and its pre-provisioned `cloud_sync_writer` row must exist. Six data tables are loaded from the capture; `app.reference_roast_summaries` is recomputed rather than loaded, and the captured coordination row is never loaded.
 
 ## C9-C2 coordinated backup boundary (operator-only, unqualified)
 
@@ -208,6 +213,15 @@ the documented owner role `ROASTPILOT_ADMIN`, the explicitly selected source
 database `<source_db>` and the `APP` schema. Before any capture command or
 `BEGIN`, verify those exact values with `CURRENT_ROLE()`, `CURRENT_DATABASE()`
 and `CURRENT_SCHEMA()`. Stop on a mismatch or any missing or uncertain result.
+Include `CURRENT_SESSION()` alongside those three values in ordinal 1's single
+context-check SELECT:
+
+```sql
+SELECT CURRENT_ROLE() AS role, CURRENT_DATABASE() AS database, CURRENT_SCHEMA() AS schema, CURRENT_SESSION() AS session_id;
+```
+
+Retain its query ID and exact displayed session value in the protected transcript;
+derive the portable session reference from that value.
 In the verified session, acquire the shared gate and record S0 before selecting
 the single snapshot timestamp below. Keep
 that transaction open through all eight unloads, counts, profiles and S1. Keep
@@ -234,6 +248,7 @@ SET backup_s0_txn = (SELECT CURRENT_TRANSACTION());
 SET backup_s0_seq = (SELECT write_seq FROM app.cloud_sync_coordination WHERE lock_name = 'cloud_sync_writer');
 SELECT $backup_s0_txn AS transaction_id, $backup_s0_seq AS write_seq, 'S0' AS boundary;
 SET backup_snapshot_ts = CURRENT_TIMESTAMP();
+SELECT CURRENT_SESSION() AS session_id, CURRENT_TRANSACTION() AS transaction_id, $backup_snapshot_ts AS snapshot_ts;
 COPY INTO @<approved_backup_stage>/<backup_id>/tables/cloud_roasts/
   FROM (SELECT * FROM app.cloud_roasts AT(TIMESTAMP => $backup_snapshot_ts))
   FILE_FORMAT=(TYPE=PARQUET COMPRESSION=SNAPPY) HEADER=TRUE OVERWRITE=FALSE DETAILED_OUTPUT=TRUE;
@@ -266,6 +281,16 @@ COPY INTO @<approved_backup_stage>/<backup_id>/tables/cloud_roast_field_revision
   FILE_FORMAT=(TYPE=PARQUET COMPRESSION=SNAPPY) HEADER=TRUE OVERWRITE=FALSE DETAILED_OUTPUT=TRUE;
 ```
 
+The observational SELECT immediately after the snapshot SET and before the first
+COPY is separate protected evidence between ordinals 8 and 9, not a new portable
+ordinal. Retain its distinct query ID, its position and all three exact displayed
+values in the protected transcript. Confirm its session equals ordinal 1's session
+and its transaction equals S0. Derive the snapshot reference from its exact displayed
+timestamp using the existing framing in the capture qualification procedure. G1's
+transcript check must account for this observation and demonstrate transaction
+continuity across it, SET and every unload. Missing, ambiguous or mismatched
+evidence leaves the capture unqualified under the existing rejection rules.
+
 Capture counts at that same point and record `$backup_snapshot_ts`:
 
 ```sql
@@ -288,6 +313,40 @@ every source `(bean_origin, roast_level)` key and its derived aggregate values f
 `app.reference_roast_summaries` at `$backup_snapshot_ts`; exclude only identity
 and update-timestamp fields. These are recovery acceptance baselines, not a
 replacement for recomputation.
+
+Run each source profile as its own statement, in this order, inside the same transaction and snapshot:
+
+```sql
+SELECT COUNT(*) AS rows_covered,
+       COALESCE(COUNT_IF(summary IS NULL), 0) AS null_count,
+       COALESCE(COUNT_IF(summary IS NOT NULL AND TYPEOF(summary) <> 'OBJECT'), 0) AS wrong_type_count,
+       COALESCE(COUNT_IF(summary:started_at_utc IS NOT NULL), 0) AS started_at_present,
+       COALESCE(COUNT_IF(summary:beans_added_at_utc IS NOT NULL), 0) AS beans_added_present,
+       COALESCE(COUNT_IF(summary:first_crack_at_utc IS NOT NULL), 0) AS first_crack_present,
+       COALESCE(COUNT_IF(summary:beans_dropped_at_utc IS NOT NULL), 0) AS beans_dropped_present,
+       COALESCE(COUNT_IF(summary:development_time_percent IS NOT NULL), 0) AS development_present,
+       COALESCE(COUNT_IF(summary:total_roast_seconds IS NOT NULL), 0) AS total_seconds_present
+FROM app.cloud_roasts AT(TIMESTAMP => $backup_snapshot_ts);
+SELECT id,
+       IFF(summary:started_at_utc IS NOT NULL, '1', '0') || IFF(summary:beans_added_at_utc IS NOT NULL, '1', '0') ||
+       IFF(summary:first_crack_at_utc IS NOT NULL, '1', '0') || IFF(summary:beans_dropped_at_utc IS NOT NULL, '1', '0') ||
+       IFF(summary:development_time_percent IS NOT NULL, '1', '0') || IFF(summary:total_roast_seconds IS NOT NULL, '1', '0') AS presence
+FROM app.cloud_roasts AT(TIMESTAMP => $backup_snapshot_ts)
+ORDER BY id;
+SELECT COUNT(*) AS rows_covered,
+       COALESCE(COUNT_IF(raw IS NULL), 0) AS null_count,
+       COALESCE(COUNT_IF(raw IS NOT NULL AND TYPEOF(raw) <> 'OBJECT'), 0) AS wrong_type_count
+FROM app.roast_telemetry AT(TIMESTAMP => $backup_snapshot_ts);
+SELECT COUNT(*) AS rows_covered,
+       COALESCE(COUNT_IF(key_patterns IS NULL), 0) AS null_count,
+       COALESCE(COUNT_IF(key_patterns IS NOT NULL AND TYPEOF(key_patterns) <> 'ARRAY'), 0) AS wrong_type_count
+FROM app.reference_roast_summaries AT(TIMESTAMP => $backup_snapshot_ts);
+SELECT bean_origin, roast_level, roast_count, review_count, avg_rating,
+       first_crack_temp_avg_c, first_crack_temp_stddev_c, drop_temp_avg_c, drop_temp_stddev_c,
+       development_percent_avg, first_crack_time_avg_s, total_time_avg_s, key_patterns
+FROM app.reference_roast_summaries AT(TIMESTAMP => $backup_snapshot_ts)
+ORDER BY bean_origin, roast_level;
+```
 
 Finish every source profile above within this same transaction and snapshot,
 then record S1 and evaluate the capture boundary:
@@ -322,6 +381,8 @@ the same original 30-day review-hash deadline to rejected or partial backup
 prefixes and delete or re-scrub their files by that deadline. The backup
 retention, encryption and access policy must enforce that deadline; immutability
 does not override it.
+
+Bind the complete table-file inventory and each checksum to the protected original capture manifest. Use only previously approved evidence and access procedures. Missing, ambiguous or unsupported observations leave the capture incomplete. Keep the original protection and review-hash deadline. Record the capture's offline evidence and verify it with [the C9-C4 capture qualification procedure](c9-capture-qualification.md). Structural completeness does not qualify the capture.
 
 ### Export the internal artifact stage
 
@@ -789,7 +850,7 @@ is unknown or fails.
 | Step | Owner and identity |
 | --- | --- |
 | Verify source and target ownership | Operator as `ACCOUNTADMIN` |
-| Export all five base tables | Operator through verified `ROASTPILOT_ADMIN` ownership |
+| Export all eight captured tables | Operator through verified `ROASTPILOT_ADMIN` ownership |
 | `LIST` and `GET` `@app.roast_artifacts` | Operator through verified owner role using SnowSQL or connector |
 | Protect the backup and manifest | Backup operator in the approved encrypted store |
 | Apply migrations to an empty recovery target | Deployment operator through `ROASTPILOT_ADMIN` |
