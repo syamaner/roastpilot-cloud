@@ -41,3 +41,39 @@ it("RB-6 makes no qualification claim", () => {
   expect(book).toContain("no shared snapshot");
   expect(book).toContain("There is no operator override");
 });
+
+it("pins exact ordered reference segments and original one-based ordinals", () => {
+  const rows = book.split("\n");
+  for (const row of [
+    "| Entry | `roastpilot/c9-c4/stage-entry/v1`, exact P |",
+    "| Component and run key | `roastpilot/c9-c4/run-key/v1`, exact run key; deliberately one shared domain |",
+    "| Valid tombstone identity | `roastpilot/c9-c4/prefix-tombstone-identity/v1`, exact idempotency key, exact public slug |",
+    "| Unclassified entry | `roastpilot/c9-c4/unclassified-stage-entry/v1`, listing query reference, 1-based original row ordinal in decimal without leading zeros |",
+    "| Unmappable tombstone | `roastpilot/c9-c4/unmappable-prefix-tombstone/v1`, tombstone query reference, 1-based original row ordinal in decimal without leading zeros |",
+    "| Query | `roastpilot/c9-c4/query/v1`, client-reported query ID |",
+    "| Mapping | SHA-256 of exact protected mapping bytes, unframed |",
+  ]) expect(rows).toContain(row);
+});
+it("pins ASCII boundaries, unknown applicability and protected portable evidence", () => {
+  for (const phrase of [
+    "with 1–64 ASCII characters", "references are exactly 64 lowercase hex characters",
+    "When P and C are syntactically valid but applicability is unknown, retain `ref(P)`, `ref(C)` and the `unclassified` classification",
+    "Structurally unmappable rows use the ordinal observation reference, a null component",
+    "Keep the portable evidence file and its references together with the original protected mapping and both the mapping and enumeration digests in the existing protected store",
+    "The portable evidence file and its references must not be published", "No retention period is selected",
+  ]) expect(book).toContain(phrase);
+});
+it("pins verdict keys, exits, precedence and exact-stream runtime", () => {
+  for (const phrase of [
+    "validated runtime for the exact stdout and stderr streams is Node 22.22.2",
+    "Invalid argv exits 2 with a fixed usage line on stderr",
+    "A read failure or empty mapping exits 1 with `evidence_rejected` / `unreadable`",
+    "Only `evidence_structurally_complete` exits 0",
+    "Rejected and incomplete results exit 1 and contain exactly `verdict` and `reason`",
+    "their verdicts are `evidence_rejected` and `evidence_incomplete`",
+    "First applicable condition wins: schema failure; noncanonical encoding; expected binding mismatch",
+    "duplicate entry then identity; unmappable tombstone; ambiguous run-key mapping; unclassified entry; false component/classification declaration; duplicated or unequal enumeration",
+    "Pending reasons are respectively `listing_unobserved`, `tombstones_unobserved`, `inventory_incomplete`, `duplicate_observation`, `unmappable_tombstone`, `ambiguous_mapping`, `unclassified_entry`",
+    "Rejections are `schema`, `not_canonical`, `binding_mismatch`, `observation_binding`, `contradiction`, `false_declaration`, `enumeration_mismatch`",
+  ]) expect(book).toContain(phrase);
+});

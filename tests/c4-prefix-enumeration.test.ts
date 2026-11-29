@@ -83,7 +83,7 @@ it("retains malformed tombstones and gives partial inventory precedence over dec
   const partial = fixture(); partial.tombstones.entries.shift(); partial.listing.entries[0].classification = "tombstoned";
   expect(verify(partial)).toEqual(incomplete("inventory_incomplete"));
 });
-it("checks every contradiction disjunct separately before pending status", () => {
+it("rejects each contradictory status and payload shape before pending status", () => {
   for (const target of ["listing", "tombstones"] as const) {
     for (const disjunct of ["rows", "entries", "enumeration", ...(target === "tombstones" ? ["classified"] : [])]) {
       const record = fixture();
@@ -139,4 +139,72 @@ it("rejects noncanonical whitespace, spelling, order and duplicate JSON keys", (
   const ordered = JSON.parse(new TextDecoder().decode(canonical(multiple))) as Evidence; ordered.enumeration.reverse();
   const cases = [" " + text, text.trimEnd(), text.replace('"version":1', '"version":1.0'), text.replace(expected.cloud, "\\u0061" + expected.cloud.slice(1)), text.replace('"version":1', '"version":1,"version":1'), JSON.stringify(unsortedListing) + "\n", JSON.stringify(unsortedTombstones) + "\n", JSON.stringify(ordered) + "\n"];
   for (const input of cases) expect(verifyPrefixEnumeration(bytes(input), expected)).toEqual(rejected("not_canonical"));
+});
+
+it("gives noncanonical encoding precedence over a wrong binding", () => {
+  expect(verifyPrefixEnumeration(bytes(" " + new TextDecoder().decode(canonical(fixture()))), { ...expected, cloud: "c".repeat(40) })).toEqual(rejected("not_canonical"));
+});
+const precedencePairs: [string, Change, string][] = [
+  ["listing duplicate before unmappable tombstone", (r) => {
+    r.listing.entries.push({ ...r.listing.entries[1] }); r.listing.rows++;
+    r.tombstones.entries[1].run_key = null;
+  }, "duplicate_observation"],
+  ["tombstone duplicate before unmappable tombstone", (r) => {
+    r.tombstones.entries.push({ ...r.tombstones.entries[1] }); r.tombstones.rows++;
+    r.tombstones.entries[0].run_key = null;
+  }, "duplicate_observation"],
+  ["null run key before an ambiguous nonnull pair", (r) => {
+    r.tombstones.entries.push(tombstone(Q, "C".repeat(17))); r.tombstones.rows++;
+    r.tombstones.entries[0].run_key = null;
+  }, "unmappable_tombstone"],
+  ["ambiguous pair before unclassified entry", (r) => {
+    r.tombstones.entries.push(tombstone(Q, "C".repeat(17))); r.tombstones.rows++;
+    r.listing.entries[3].classification = "unclassified";
+  }, "ambiguous_mapping"],
+  ["unclassified entry before a false classification in another row", (r) => {
+    r.listing.entries[3].classification = "unclassified";
+    r.listing.entries[2].classification = "tombstoned";
+  }, "unclassified_entry"],
+];
+for (const [name, change, reason] of precedencePairs) {
+  it(`preserves precedence: ${name}`, () => {
+    const record = fixture(); change(record);
+    expect(verify(record)).toEqual(incomplete(reason));
+  });
+}
+it("gives false declaration precedence over enumeration mismatch", () => {
+  const record = fixture(); record.listing.entries[3].component = null; record.enumeration = [];
+  expect(verify(record)).toEqual(rejected("false_declaration"));
+});
+it("requires strict tombstones containers and separately present component and run_key keys", () => {
+  const text = new TextDecoder().decode(canonical(fixture()));
+  for (const input of [
+    text.replace('"tombstones":{', '"tombstones":{"unknown":0,'),
+    text.replace(/"component":"[0-9a-f]+",/, ""),
+    text.replace(/,"run_key":"[0-9a-f]+"/, ""),
+  ]) {
+    expect(input).not.toBe(text);
+    expect(verifyPrefixEnumeration(bytes(input), expected)).toEqual(rejected("schema"));
+  }
+});
+it("rejects a decoded 64-character ref consisting of 63 ASCII hex units and a line feed", () => {
+  const text = new TextDecoder().decode(canonical(fixture())).replace(expected.mapping, "a".repeat(63) + "\\n");
+  expect((JSON.parse(text) as Evidence).mapping).toHaveLength(64);
+  expect(verifyPrefixEnumeration(bytes(text), expected)).toEqual(rejected("schema"));
+});
+it("pins full ASCII key boundaries, edge hyphens and permitted underscores in fixture projection", () => {
+  for (const key of ["K", "_", "_K", "K_", "_K_", "A".repeat(64)]) {
+    expect(project(S + key + "/a")).toMatchObject({ component: keyRef(key), classification: "not_tombstoned" });
+    expect(tombstone(key, "A".repeat(17)).run_key).toBe(keyRef(key));
+  }
+  for (const key of ["A".repeat(65), "-", "-K", "K-", "K\n", "K\r", "K\r\n"]) {
+    expect(project(S + key + "/a")).toMatchObject({ component: null, classification: "unclassified" });
+    expect(tombstone(key, "A".repeat(17)).run_key).toBeNull();
+  }
+});
+it("pins slug lengths 16, 17, 64 and 65 and rejects trailing line terminators", () => {
+  for (const length of [17, 64]) expect(tombstone(K, "A".repeat(length)).run_key).toBe(keyRef(K));
+  for (const slug of ["A".repeat(16), "A".repeat(65), "A".repeat(17) + "\n", "A".repeat(17) + "\r", "A".repeat(17) + "\r\n"]) {
+    expect(tombstone(K, slug).run_key).toBeNull();
+  }
 });

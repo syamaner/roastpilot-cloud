@@ -182,3 +182,25 @@ it("accepts the other exact database token and reports pending without leaks", (
   input.listing.status = "not_observed"; input.listing.rows = 0; input.listing.entries = []; input.enumeration = [];
   expect(runPrefixEnumerationCli(argv, (file) => file === "synthetic-mapping" ? mappingBytes : canonical(input))).toEqual({ exit: 1, stdout: '{"verdict":"evidence_incomplete","reason":"listing_unobserved"}\n', stderr: "" });
 });
+
+it("rejects independent plan-token line endings and reordered complete flag/value pairs", () => {
+  const reader = vi.fn(read);
+  for (const suffix of ["\n", "\r\n"]) {
+    const argv = args(); argv[3] += suffix;
+    expect(runPrefixEnumerationCli(argv, reader)).toEqual({ exit: 2, stdout: "", stderr: usage });
+  }
+  const argv = args();
+  const reordered = [...argv.slice(2, 4), ...argv.slice(0, 2), ...argv.slice(4)];
+  expect(runPrefixEnumerationCli(reordered, reader)).toEqual({ exit: 2, stdout: "", stderr: usage });
+  expect(reader).not.toHaveBeenCalled();
+});
+it("stops after an evidence read failure before attempting the mapping read", () => {
+  const reader = vi.fn(() => { throw new Error("synthetic private error"); });
+  expect(runPrefixEnumerationCli(args(), reader)).toEqual(unreadable);
+  expect(reader.mock.calls).toEqual([["synthetic-evidence.json"]]);
+});
+it("reports zero-byte evidence as schema after reading the nonempty mapping", () => {
+  const reader = vi.fn((file: string) => file === "synthetic-mapping" ? mappingBytes : new Uint8Array());
+  expect(runPrefixEnumerationCli(args(), reader)).toEqual({ exit: 1, stdout: '{"verdict":"evidence_rejected","reason":"schema"}\n', stderr: "" });
+  expect(reader.mock.calls).toEqual([["synthetic-evidence.json"], ["synthetic-mapping"]]);
+});
