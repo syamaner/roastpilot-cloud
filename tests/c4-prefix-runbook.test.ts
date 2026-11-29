@@ -25,7 +25,10 @@ it("RB-4 adds only the offline invocation code fence", () => {
   expect(book.match(/```/g)).toHaveLength(2);
   const command = book.split("```text\n")[1].split("\n```")[0];
   expect(command).toBe("node --experimental-strip-types scripts/c4/prefix-enumeration-cli.mts --expected-cloud-commit <40-hex> --expected-plan-commit <40-hex> --expected-source-db <ROASTPILOT|ROASTPILOT_DEV> --mapping <mapping-file> <evidence-file>");
-  expect(book).not.toMatch(/(?:REMOVE\s+@|PUT\s+|schemachange deploy|ALTER\s+)/i);
+  const operation = /\b(?:REMOVE\s+@|PUT\s+|schemachange\s+deploy\b|ALTER\s+)/i;
+  expect("output references and input references").not.toMatch(operation);
+  for (const instruction of ["REMOVE @synthetic.stage/K/;", "PUT file://synthetic @synthetic.stage;", "schemachange deploy", "ALTER STAGE synthetic;"]) expect(instruction).toMatch(operation);
+  expect(book).not.toMatch(operation);
 });
 it("RB-5 keeps protected storage and source controls", () => {
   expect(book).toContain("[backup manifest controls](backup-export.md)");
