@@ -58,3 +58,45 @@ for (const sequence of [9, 12]) it(`stops newer deletion outside original/later 
 it("stops changed permanent captured tombstones", () => { const f = fixture(); f.p.tombstones![0].public_slug = "synthetic-changed"; expect(run(f).verdict).toEqual(stopped("source_discontinuity")); });
 it("enforces each observed non-null requirement", () => { for (const key of ["session", "context", "boundary", "tombstones", "revisions"] as const) { const f = fixture(); f.p[key] = null; expect(run(f).verdict).toEqual(rejected("schema")); } });
 it("enforces each unreachable null and empty requirement", () => { for (const key of ["session", "context", "boundary", "tombstones", "revisions", "statements"] as const) { const f = fixture(), original = structuredClone(f.p); f.p.observation = "unreachable"; f.p.session = f.p.context = f.p.boundary = f.p.tombstones = f.p.revisions = null; f.p.statements = []; Object.assign(f.p, { [key]: original[key] }); expect(run(f).verdict).toEqual(rejected("schema")); } });
+it("stops exactly three source revision rows with a repeated known field", () => {
+  const f = fixture();
+  const rows = f.p.revisions!.filter((r) => r.cloud_roast_id === "A");
+  rows[2].field_name = rows[0].field_name;
+  expect(run(f).verdict).toEqual(stopped("source_integrity"));
+});
+it("allows a newer tombstone sequence equal to the observed S0 sequence", () => {
+  const f = fixture();
+  f.p.tombstones![1].deletion_write_seq = f.p.boundary!.s0_seq;
+  expect(run(f).verdict).toEqual({ verdict: "reconciliation_structurally_eligible", reconciliation: hash(canonical(f.p)) });
+});
+it("admits source revision sequence equality at Sobs before stopping its newer acknowledgement", () => {
+  const f = fixture();
+  f.p.revisions![0].accepted_write_seq = f.p.boundary!.s0_seq;
+  expect(run(f).verdict).toEqual(stopped("newer_acknowledgement"));
+});
+it("requires ACCEPT when both observed boundaries are equal", () => {
+  const f = fixture();
+  f.p.boundary!.decision = "REJECT";
+  f.p.statements[12].kind = "rollback";
+  expect(run(f).verdict).toEqual(rejected("observation_binding"));
+});
+it("requires rollback when an unequal observation is REJECT", () => {
+  const f = fixture();
+  f.p.boundary!.decision = "REJECT";
+  f.p.boundary!.s1_seq++;
+  expect(run(f).verdict).toEqual(rejected("observation_binding"));
+});
+it("reports observation associations before a non-success decision", () => {
+  const f = fixture();
+  f.p.boundary!.decision = "REJECT";
+  f.p.boundary!.s1_seq++;
+  f.p.statements[12].kind = "rollback";
+  f.p.statements[6].transaction = ref(999);
+  expect(run(f).verdict).toEqual(rejected("observation_binding"));
+});
+it("reports source chronology before source integrity", () => {
+  const f = unchanged(fixture());
+  f.p.boundary!.s0_seq = f.p.boundary!.s1_seq = 9;
+  f.p.tombstones!.push(structuredClone(f.p.tombstones![0]));
+  expect(run(f).verdict).toEqual(stopped("source_discontinuity"));
+});

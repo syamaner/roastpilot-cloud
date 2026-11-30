@@ -45,7 +45,11 @@ describe("captured graph witnesses", () => {
 describe("closed captured graph behaviour", () => {
   for (const component of ["location", "name", "table", "bytes", "sha256"] as const) it(`binds exact original file ${component}`, () => { const f = fixture(); if (component === "bytes") f.g.source_files[0].bytes++; else f.g.source_files[0][component] = component === "sha256" ? ref(999) : "synthetic-substitution"; expect(run(f)).toEqual(rejected(component === "table" ? "schema" : "captured_file_inventory")); });
   for (const change of ["absent", "extra", "duplicate"] as const) it(`rejects ${change} original files`, () => { const f = fixture(); if (change === "absent") f.g.source_files.pop(); else f.g.source_files.push(change === "extra" ? { ...f.g.source_files[0], name: "synthetic-extra" } : structuredClone(f.g.source_files[0])); expect(run(f)).toEqual(rejected("captured_file_inventory")); });
-  it("checks all original table counts", () => { for (let i = 0; i < 8; i++) { const f = fixture(); f.u.counts[i].rows++; f.u.exports[i].files[0].rows++; if ([0, 1, 4].includes(i)) f.u.profiles.find((p) => p.table === f.u.counts[i].table)!.rows_covered++; rebind(f); expect(run(f).verdict).toBe("evidence_rejected"); } });
+  for (const table of ["roasts", "telemetry", "artifacts", "reviews", "summaries", "coordination", "tombstones", "revisions"] as const) it(`rejects changed graph ${table} count against unchanged admitted U3a`, () => {
+    const f = fixture();
+    f.g[table].pop();
+    expect(run(f)).toEqual(rejected("capture_mismatch"));
+  });
   for (const token of ["1.50", "01", "-0.0"]) it(`rejects noncanonical float ${token}`, () => { const f = fixture(); f.g.telemetry[0].elapsed_s = token; expect(run(f)).toEqual(rejected("schema")); });
   for (const token of ["-0", "NaN", "Infinity", "-Infinity", "1e+21"]) it(`preserves canonical float ${token} without deriving a baseline`, () => { const f = unchanged(fixture()); f.g.telemetry[0].elapsed_s = token; expect(run(f).verdict).toBe("reconciliation_structurally_eligible"); });
   it("preserves legacy exact identities, empty notes and JSON null presence", () => { const f = unchanged(fixture()); expect(run(f).verdict).toBe("reconciliation_structurally_eligible"); });
@@ -63,4 +67,60 @@ it("rejects reversed roast order in an otherwise eligible graph", () => {
   const graph = JSON.parse(new TextDecoder().decode(canonical(f.g))) as Fixture["g"];
   graph.roasts.reverse();
   expect(run(f, encode(graph))).toEqual(rejected("not_canonical"));
+});
+it("rejects an equal-length noncanonical final byte", () => {
+  const f = fixture();
+  const graph = canonical(f.g);
+  graph[graph.length - 1] = 0x20;
+  expect(run(f, graph)).toEqual(rejected("not_canonical"));
+});
+it("rejects an unequal-length noncanonical graph", () => {
+  const f = fixture();
+  const graph = new Uint8Array([...canonical(f.g), 0x0a]);
+  expect(run(f, graph)).toEqual(rejected("not_canonical"));
+});
+it("rejects a same-length original file inventory with a duplicate replacing an entry", () => {
+  const f = fixture();
+  f.g.source_files[1] = structuredClone(f.g.source_files[0]);
+  expect(run(f)).toEqual(rejected("captured_file_inventory"));
+});
+it("rejects an original file assigned to a different valid table", () => {
+  const f = fixture();
+  f.g.source_files[0].table = "roast_telemetry";
+  expect(run(f)).toEqual(rejected("captured_file_inventory"));
+});
+it("rejects a valid alternative original file location with its filename unchanged", () => {
+  const f = fixture();
+  f.g.source_files[0].location = "tables/roast_telemetry/";
+  expect(run(f)).toEqual(rejected("captured_file_inventory"));
+});
+it("rejects two graph coordination rows against the unchanged single-row capture", () => {
+  const f = fixture();
+  f.g.coordination.push(structuredClone(f.g.coordination[0]));
+  expect(run(f)).toEqual(rejected("capture_mismatch"));
+});
+it("rejects exactly three captured revision rows with a repeated known field", () => {
+  const f = fixture();
+  const rows = f.g.revisions.filter((r) => r.cloud_roast_id === "A");
+  rows[2].field_name = rows[0].field_name;
+  expect(run(f)).toEqual(rejected("captured_integrity"));
+});
+for (const table of ["telemetry", "artifacts"] as const) it(`rejects orphan captured ${table} separately`, () => {
+  const f = fixture();
+  f.g[table][0].roast_id = "synthetic-orphan";
+  expect(run(f)).toEqual(rejected("captured_integrity"));
+});
+it("allows captured revisions and permanent tombstone sequence equal to original S1", () => {
+  const f = unchanged(fixture());
+  for (const r of f.g.revisions) r.accepted_write_seq = 9;
+  f.g.tombstones[0].deletion_write_seq = 9;
+  f.p.revisions = structuredClone(f.g.revisions);
+  f.p.tombstones = structuredClone(f.g.tombstones);
+  expect(run(f)).toEqual({ verdict: "reconciliation_structurally_eligible", reconciliation: hash(canonical(f.p)) });
+});
+it("reports original file inventory before captured identity integrity", () => {
+  const f = fixture();
+  f.g.source_files[0].sha256 = ref(999);
+  f.g.roasts[0].idempotency_key = f.g.roasts[1].idempotency_key;
+  expect(run(f)).toEqual(rejected("captured_file_inventory"));
 });

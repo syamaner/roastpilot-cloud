@@ -53,7 +53,10 @@ export function canonical(value: unknown): Uint8Array {
 export function decode(bytes: Uint8Array): unknown {
   try { return JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)); } catch { return undefined; }
 }
-export const canonicalBytes = (bytes: Uint8Array, value: unknown) => same([...bytes], [...canonical(value)]);
+export const canonicalBytes = (bytes: Uint8Array, value: unknown) => {
+  const encoded = canonical(value);
+  return bytes.length === encoded.length && bytes.every((byte, index) => byte === encoded[index]);
+};
 export function checkGraph(bytes: Uint8Array, expected: Bindings): Graph | string {
   const parsed = graphSchema.safeParse(decode(bytes));
   if (!parsed.success) return "schema";
