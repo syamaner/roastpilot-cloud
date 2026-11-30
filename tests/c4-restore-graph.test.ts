@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { reconcile } from "../scripts/c4/restore-reconciliation.mts";
-import { canonical, captureBytes, expected, fixture, hash, manifest, rebind, ref, unchanged, type Fixture } from "./c4-restore-fixture";
+import { canonical, captureBytes, encode, expected, fixture, hash, manifest, rebind, ref, unchanged, type Fixture } from "./c4-restore-fixture";
 
 const run = (f: Fixture, graph = canonical(f.g)) => reconcile(captureBytes(f), manifest, graph, canonical(f.p), { ...expected(f), graph: hash(graph) }).verdict;
 const rejected = (reason: string) => ({ verdict: "evidence_rejected", reason });
@@ -58,3 +58,9 @@ it("preserves well-formed non-ASCII identity and distinguishes null from empty n
 for (const [state, text, valid] of [["string", "synthetic", true], ["string", null, false], ["number", "1.50", true], ["number", "-0", true], ["number", null, false], ["number", "01", false], ["number", "1".repeat(129), false], ["other", null, true], ["other", "synthetic", false], ["null", "synthetic", false]] as const) it(`validates exact path ${state}/${text}`, () => { const f = fixture(); f.g.roasts[0].paths[0] = { ...f.g.roasts[0].paths[0], state, text }; expect(run(f).verdict).toBe(valid ? "reconciliation_structurally_eligible" : "evidence_rejected"); });
 it("requires OTHER summaries to have every path absent", () => { const f = fixture(); f.g.roasts[0].summary_type = "OTHER"; expect(run(f)).toEqual(rejected("schema")); });
 for (const name of [".hidden", "synthetic..parquet", "synthetic/name", ""]) it(`rejects original file grammar ${name}`, () => { const f = fixture(); f.g.source_files[0].name = name; expect(run(f)).toEqual(rejected("schema")); });
+it("rejects reversed roast order in an otherwise eligible graph", () => {
+  const f = fixture();
+  const graph = JSON.parse(new TextDecoder().decode(canonical(f.g))) as Fixture["g"];
+  graph.roasts.reverse();
+  expect(run(f, encode(graph))).toEqual(rejected("not_canonical"));
+});
