@@ -1,0 +1,5 @@
+import { readFileSync } from "node:fs";
+import { expect, it } from "vitest";
+const text = readFileSync("docs/runbooks/c9-restore-reconciliation.md", "utf8");
+it("contains exactly one offline command fence and no live commands", () => { const fences = [...text.matchAll(/```[^\n]*\n([\s\S]*?)```/g)]; expect(fences).toHaveLength(1); expect(fences[0][1].trim().split("\n")).toHaveLength(1); expect(fences[0][1]).toMatch(/^node --experimental-strip-types scripts\/c4\/restore-reconciliation-cli\.mts /); expect(text).not.toMatch(/^(select|copy into|put |remove |create |grant )/im); });
+it("documents independent acceptance and structural limitations", () => { for (const token of ["backup-export.md", "c9-capture-qualification.md", "existing protected store", "independently", "operator", "source_unobserved", "source_discontinuity", "source_integrity", "ambiguous_identity", "source_only_identity", "newer_acknowledgement", "changed_revision", "captured_revision_scope", "G1–G6", "unperformed", "disabled", "NaN", "pending"]) expect(text).toContain(token); expect(text).toContain("It does not derive, materialise or publish a baseline"); });
