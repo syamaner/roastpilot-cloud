@@ -57,7 +57,8 @@ export function deriveBaseline(input: ProtectedResult, e: Expected): BaselineRes
   const parents = new Map(roasts.map((r) => [r.id, r]));
   const references = artifacts.map((a) => {
     const key = parents.get(a.roast_id)!.idempotency_key, prefix = "@app.roast_artifacts/" + key + "/";
-    return { key, name: a.stage_path.slice(prefix.length), recognised: a.stage_path.startsWith(prefix) && a.stage_path.length > prefix.length && !key.includes("/") };
+    const name = a.stage_path.slice(prefix.length);
+    return { key, name, recognised: a.stage_path.startsWith(prefix) && name.length > 0 && !name.startsWith("/") && !key.includes("/") };
   });
   if (references.some((r) => !r.recognised)) return pending("artifact_path_unrecognised"); // B02
   if (references.some((r) => r.key.length > 64 || !/^[0-9A-Za-z_]+(?:-[0-9A-Za-z_]+)*$/.test(r.key))) return pending("unsupported_run_key"); // B03

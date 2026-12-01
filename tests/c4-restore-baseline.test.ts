@@ -130,3 +130,13 @@ it("handles no retained artifacts, run key boundary lengths and exact empty rela
   f.g.artifacts = []; f.g.stage_files = []; expect(record(f).stage_files).toEqual([]);
 });
 it("orders a non-null temperature before null when elapsed signed zero representations tie", () => { const f = ranked(["-0", "0"], [null, "90"], "1970-01-01T00:00:00Z"); expect(record(f).reference_summaries[0].first_crack_temp_avg_c).toBe("90"); });
+
+it("rejects an exact matched nonrelative retained stage filename at B02 admission", () => {
+  const f = baselineFixture(); f.g.artifacts[0].stage_path = "@app.roast_artifacts/synthetic-key-A//synthetic.json"; f.g.stage_files.find((s) => s.run_key === "synthetic-key-A")!.name = "/synthetic.json";
+  expect(admission(refresh(f)).verdict.verdict).toBe("reconciliation_structurally_eligible");
+  expect(derive(f)).toEqual(pending("artifact_path_unrecognised"));
+});
+it("preserves literal nested relative retained stage names without normalization", () => {
+  const f = baselineFixture(); f.g.artifacts[0].stage_path = "@app.roast_artifacts/synthetic-key-A/nested/synthetic.json"; f.g.stage_files.find((s) => s.run_key === "synthetic-key-A")!.name = "nested/synthetic.json";
+  expect(record(f).stage_files).toEqual([{ run_key: "synthetic-key-A", name: "nested/synthetic.json", bytes: 10, sha256: ref(600) }]);
+});
