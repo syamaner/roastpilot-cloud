@@ -180,3 +180,45 @@ it("distinguishes explicit null from absence in presence while preserving null a
   f.g.roasts[0].paths[4].state = "absent"; const absent = record(f);
   expect(absent.presence.rows.find((r: { row: string }) => r.row === row).present).toBe("100000"); expect(absent.profiles[0].paths[4]).toEqual({ path: "development_time_percent", count: 0 }); expect(absent.reference_summaries[0].development_percent_avg).toBeNull();
 });
+
+it("S01 checks the specified witness", () => {
+  const issued = admission(baselineFixture()), original = deriveBaseline(issued);
+  expect(original.verdict).toEqual({ verdict: "baseline_derived", baseline: "7a9efc12cd20fe93334f9d51bc1694a384b9eca3529c97e5ea0d82f8baf8cc77" });
+  for (const copy of [{ ...issued }, Object.freeze({ ...issued }), structuredClone(issued), Object.create(issued) as EligibleResult]) expect(deriveBaseline(copy)).toEqual({ verdict: { verdict: "evidence_rejected", reason: "binding_mismatch" } });
+  expect(deriveBaseline(issued)).toEqual(original);
+});
+// S02: the entire owned parsed snapshot is frozen without freezing caller bytes.
+it("S02 checks the specified witness", () => {
+  const f = baselineFixture(), bytes = [captureBytes(f), manifest.slice(), canonical(f.g), canonical(f.p)], before = bytes.map((b) => b.slice()), caller = expected(f);
+  const input = reconcile(bytes[0], bytes[1], bytes[2], bytes[3], caller); expect(input.eligible).toBe(true); if (!input.eligible) throw new Error("synthetic fixture not eligible");
+  const original = deriveBaseline(input);
+  const frozen = [input.graph, input.graph.roasts, input.graph.roasts[0], input.graph.roasts[0].paths, input.graph.roasts[0].paths[0], input.retained, input.excluded, input.expected_tombstones, input.expected_tombstones[0], input.graph.telemetry[0], input.graph.revisions[0], input.graph.stage_files[0]];
+  expect(frozen.every(Object.isFrozen)).toBe(true);
+  for (const [object, key, value] of [[input.graph.roasts[0], "operator_notes", "synthetic-tamper"], [input.graph.roasts[0].paths[0], "state", "string"], [input.graph.telemetry[0], "bean_temp_c", "999"], [input.graph.revisions[0], "accepted_write_seq", 999], [input.graph.stage_files[0], "sha256", ref(999)], [input.retained, "0", "B"], [input.excluded, "0", "A"], [input.expected_tombstones[0], "deletion_write_seq", 999]] as const) expect(Reflect.set(object, key, value)).toBe(false);
+  expect(() => Reflect.apply(Array.prototype.push, input.retained, ["B"])).toThrow(TypeError);
+  expect(deriveBaseline(input)).toEqual(original);
+  expect(original.verdict).toEqual({ verdict: "baseline_derived", baseline: "7a9efc12cd20fe93334f9d51bc1694a384b9eca3529c97e5ea0d82f8baf8cc77" });
+  expect(bytes).toEqual(before); expect(Object.isFrozen(caller)).toBe(false); expect(Object.isFrozen(f.g.roasts[0])).toBe(false);
+  for (const b of bytes) b.fill(0); f.g.roasts[0].operator_notes = "caller can still mutate"; expect(deriveBaseline(input)).toEqual(original);
+});
+it("preserves the rejected predecessor verdict identity before issuer checks", () => {
+  const f = baselineFixture(), e = expected(f); e.capture = ref(999); const input = reconcile(captureBytes(f), manifest, canonical(f.g), canonical(f.p), e);
+  expect(deriveBaseline(input).verdict).toBe(input.verdict);
+});
+it("admits exactly 64-character artifact keys but never longer lookalikes or a different full component", () => {
+  const f = baselineFixture(), key = "A".repeat(64); f.g.roasts[0].idempotency_key = key; f.g.artifacts[0].stage_path = "@app.roast_artifacts/" + key + "/nested/file"; const file = f.g.stage_files.find((s) => s.run_key === "synthetic-key-A")!; file.run_key = key; file.name = "nested/file";
+  expect(record(f).stage_files).toEqual([{ run_key: key, name: "nested/file", bytes: 10, sha256: ref(600) }]);
+  f.g.stage_files.push({ run_key: key + "B", name: "nested/file", bytes: 1, sha256: ref(999) }); expect(derive(f)).toEqual(pending("unmatched_stage_file")); f.g.stage_files.pop();
+  f.g.artifacts[0].stage_path = "@app.roast_artifacts/" + key + "B/nested/file"; expect(derive(f)).toEqual(pending("artifact_path_unrecognised"));
+});
+it("retains opted-out telemetry and reviews in counts while binding independent rational and presence members", () => {
+  const f = ranked(["10"], ["90"]); f.g.telemetry.push({ roast_id: "C", elapsed_s: "10", bean_temp_c: "999", raw_state: "OBJECT" }); f.g.reviews.find((r) => r.roast_id === "A")!.score = 2; f.g.reviews.push({ roast_id: "A", score: 3 }); f.g.reviews.find((r) => r.roast_id === "C")!.score = 5;
+  setPath(f, "A", 4, "0.1"); setPath(f, "A", 5, "12"); setPath(f, "C", 2, "1970-01-01T00:00:10Z"); setPath(f, "C", 4, "999");
+  const result = derive(f), r = JSON.parse(new TextDecoder().decode(result.bytes!));
+  expect(r.counts).toEqual({ cloud_roasts: 2, roast_telemetry: 2, roast_artifacts: 1, tasting_reviews: 3, cloud_roast_tombstones: 3, cloud_roast_field_revisions: 6 });
+  const summary = { bean_origin: "synthetic-origin", roast_level: "synthetic-level", roast_count: 1, review_count: 2, avg_rating: "5/2", first_crack_temp_avg_c: "90", first_crack_temp_sample_variance: null, drop_temp_avg_c: null, drop_temp_sample_variance: null, development_percent_avg: "3602879701896397/36028797018963968", first_crack_time_avg_s: "7", total_time_avg_s: "12", key_patterns: [] };
+  expect(r.reference_summaries).toEqual([summary]);
+  const present = ["A", "C"].map((id) => ({ row: hash(new TextEncoder().encode("roastpilot/c9-c4/roast-row/v1\n" + id)), present: id === "A" ? "111011" : "001010" })).sort((a, b) => a.row < b.row ? -1 : 1);
+  expect(r.presence.rows).toEqual(present);
+  const text = new TextDecoder().decode(result.bytes!); expect(text).toContain('"reference_summaries":[' + JSON.stringify(summary) + ']'); expect(text).toContain('"presence":{"rows":' + JSON.stringify(present) + '}');
+});

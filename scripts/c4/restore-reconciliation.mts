@@ -15,7 +15,19 @@ export type Packet = z.infer<typeof packetSchema>;
 export type Expected = Bindings & { backup: string; captureCloud: string; capturePlan: string; attempt: string; graph: string; reconciliation: string };
 export type Verdict = { verdict: "evidence_rejected" | "evidence_incomplete" | "reconciliation_stopped"; reason: string } | { verdict: "reconciliation_structurally_eligible"; reconciliation: string };
 const eligibleBrand: unique symbol = Symbol("restore-reconciliation-eligible");
-export type EligibleResult = { readonly [eligibleBrand]: true; readonly bindings: Readonly<Expected>; eligible: true; verdict: Extract<Verdict, { verdict: "reconciliation_structurally_eligible" }>; graph: Graph; retained: string[]; excluded: string[]; expected_tombstones: Tombstone[]; captured_s1: number };
+export type DeepReadonly<T> = { readonly [K in keyof T]: DeepReadonly<T[K]> };
+export type EligibleResult = DeepReadonly<{ [eligibleBrand]: true; bindings: Expected; eligible: true; verdict: Extract<Verdict, { verdict: "reconciliation_structurally_eligible" }>; graph: Graph; retained: string[]; excluded: string[]; expected_tombstones: Tombstone[]; captured_s1: number }>;
+const issued = new WeakSet<EligibleResult>();
+/** Check the actual in-process issuer identity, including against branded copies. */
+export function isIssuedEligibility(input: EligibleResult): boolean { return issued.has(input); }
+// Only reconciler-owned JSON/schema objects and newly allocated arrays enter here.
+function deepFreeze<T>(value: T): DeepReadonly<T> {
+  if (value !== null && typeof value === "object") { // S02
+    for (const child of Object.values(value)) deepFreeze(child);
+    Object.freeze(value);
+  }
+  return value as DeepReadonly<T>;
+}
 export type ProtectedResult = EligibleResult | { eligible: false; verdict: Exclude<Verdict, { verdict: "reconciliation_structurally_eligible" }>; graph?: never; retained?: never; excluded?: never; expected_tombstones?: never; captured_s1?: never };
 const reject = (reason: string): ProtectedResult => ({ eligible: false, verdict: { verdict: "evidence_rejected", reason } });
 const stop = (reason: string): ProtectedResult => ({ eligible: false, verdict: { verdict: "reconciliation_stopped", reason } });
@@ -76,5 +88,7 @@ export function reconcile(captureBytes: Uint8Array, manifest: Uint8Array, graphB
   const retained = g.roasts.filter((r) => !excluded.includes(r.id)).map((r) => r.id);
   if (rv.some((r) => retained.includes(r.cloud_roast_id) && r.accepted_write_seq > s1)) return stop("newer_acknowledgement"); // R06
   if (retained.some((id) => !same(g.revisions.filter((r) => r.cloud_roast_id === id), rv.filter((r) => r.cloud_roast_id === id)))) return stop("changed_revision"); // R07
-  return Object.freeze<EligibleResult>({ [eligibleBrand]: true, bindings: e, eligible: true, captured_s1: s1, verdict: { verdict: "reconciliation_structurally_eligible", reconciliation: sha256Hex(packetBytes) }, graph: g, retained, excluded, expected_tombstones: [...g.tombstones, ...newer] });
+  const result = deepFreeze<EligibleResult>({ [eligibleBrand]: true, bindings: e, eligible: true, captured_s1: s1, verdict: { verdict: "reconciliation_structurally_eligible", reconciliation: sha256Hex(packetBytes) }, graph: g, retained, excluded, expected_tombstones: [...g.tombstones, ...newer] });
+  issued.add(result);
+  return result;
 }

@@ -47,5 +47,14 @@ it("independently proves the 300ms binary64 distance collision", () => {
   const exactLowerDistance = BigInt(3) * denominator - BigInt(10) * lower;
   const exactUpperDistance = BigInt(10) * upper - BigInt(3) * denominator;
   expect(exactLowerDistance).toBe(BigInt(12)); expect(exactUpperDistance).toBe(BigInt(8));
-  expect(Math.abs(0.29999999999999993 - 0.3)).toBe(Math.abs(0.30000000000000004 - 0.3));
+  const low = 0.29999999999999993, high = 0.30000000000000004;
+  // Native IEEE extraction independently ties these literals to the integer oracle.
+  const bits = (value: number) => { const v = new DataView(new ArrayBuffer(8)); v.setFloat64(0, value); return v.getBigUint64(0); };
+  expect(bits(low)).toBe(BigInt("0x3fd3333333333332")); expect(bits(high)).toBe(BigInt("0x3fd3333333333334"));
+  expect(low * Number(denominator)).toBe(Number(lower)); expect(high * Number(denominator)).toBe(Number(upper));
+  expect(binary64(low)).toEqual(rational(lower, denominator)); expect(binary64(high)).toEqual(rational(upper, denominator));
+  expect(exactUpperDistance < exactLowerDistance ? "high" : "low").toBe("high");
+  expect(Math.abs(low - 0.3)).toBe(Math.abs(high - 0.3));
+  const modelledWinner = [high, low].sort((a, b) => Math.abs(a - 0.3) - Math.abs(b - 0.3) || a - b)[0];
+  expect(modelledWinner).toBe(low);
 });

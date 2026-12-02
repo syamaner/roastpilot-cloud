@@ -1,13 +1,13 @@
 /** Protected pure baseline derivation, downstream of unchanged reconciliation. */
 import { sha256Hex } from "./capture-evidence.mts";
 import { digestText, type Graph } from "./restore-graph.mts";
-import { type ProtectedResult, type Verdict } from "./restore-reconciliation.mts";
+import { isIssuedEligibility, type DeepReadonly, type ProtectedResult, type Verdict } from "./restore-reconciliation.mts";
 import { absolute, binary64, compare, decimalFloat, mean, milliseconds, rational, render, sub, timestamp, UnsupportedValue, variance, type Rational } from "./restore-baseline-exact.mts";
 export type BaselineVerdict = Exclude<Verdict, { verdict: "reconciliation_structurally_eligible" }> | { verdict: "baseline_derived"; baseline: string };
 export type BaselineResult = { verdict: BaselineVerdict; bytes?: Uint8Array };
 const pending = (reason: string): BaselineResult => ({ verdict: { verdict: "evidence_incomplete", reason } });
 const rejected = (reason: string): BaselineResult => ({ verdict: { verdict: "evidence_rejected", reason } });
-type Roast = Graph["roasts"][number];
+type Roast = DeepReadonly<Graph["roasts"][number]>;
 type Path = Roast["paths"][number];
 const nullable = (p: Path) => p.state === "absent" || p.state === "null";
 function time(p: Path): bigint | null {
@@ -23,7 +23,7 @@ function numeric(p: Path): Rational | null {
 function seconds(start: bigint | null, end: bigint | null): Rational | null {
   return start === null || end === null ? null : rational(milliseconds(start, end), BigInt(1000));
 }
-function temperature(rows: Graph["telemetry"], start: bigint | null, event: bigint | null): { value: Rational | null; sensitive: boolean } {
+function temperature(rows: DeepReadonly<Graph["telemetry"]>, start: bigint | null, event: bigint | null): { value: Rational | null; sensitive: boolean } {
   if (event === null) return { value: null, sensitive: false }; // B11
   const offset = seconds(start, event);
   const samples = rows.map((r) => ({ elapsed: binary64(Number(r.elapsed_s)), temp: r.bean_temp_c === null ? null : binary64(Number(r.bean_temp_c)), native: Number(r.elapsed_s) }));
@@ -51,6 +51,7 @@ export function baselineBytes(value: unknown): Uint8Array {
 /** Derive only from the protected eligible result; never re-read source or target. */
 export function deriveBaseline(input: ProtectedResult): BaselineResult {
   if (!input.eligible) return { verdict: input.verdict }; // B01
+  if (!isIssuedEligibility(input)) return rejected("binding_mismatch"); // S01
   const e = input.bindings;
   const g = input.graph, ids = new Set(input.retained), roasts = g.roasts.filter((r) => ids.has(r.id));
   const telemetry = g.telemetry.filter((r) => ids.has(r.roast_id)), artifacts = g.artifacts.filter((r) => ids.has(r.roast_id)), reviews = g.reviews.filter((r) => ids.has(r.roast_id));
@@ -70,7 +71,7 @@ export function deriveBaseline(input: ProtectedResult): BaselineResult {
   const excludedKeys = new Set([...g.roasts.filter((r) => input.excluded.includes(r.id)).map((r) => r.idempotency_key), ...tombstones.map((t) => t.idempotency_key)]);
   const excludedFile = (key: string) => excludedKeys.has(key); // B06
   if (g.stage_files.some((f) => !excludedFile(f.run_key) && !selected.has(identity(f.run_key, f.name)))) return pending("unmatched_stage_file"); // B05
-  const children = new Map(roasts.map((r) => [r.id, [] as Graph["telemetry"]]));
+  const children = new Map(roasts.map((r) => [r.id, [] as DeepReadonly<Graph["telemetry"][number]>[]]));
   for (const row of telemetry) children.get(row.roast_id)!.push(row);
   const groups = new Map<string, Roast[]>();
   for (const r of roasts) if (r.bean_origin !== null && r.roast_level !== null) { // B10
