@@ -1,7 +1,7 @@
 /** Protected pure baseline derivation, downstream of unchanged reconciliation. */
 import { sha256Hex } from "./capture-evidence.mts";
 import { digestText, type Graph } from "./restore-graph.mts";
-import { type Expected, type ProtectedResult, type Verdict } from "./restore-reconciliation.mts";
+import { type ProtectedResult, type Verdict } from "./restore-reconciliation.mts";
 import { absolute, binary64, compare, decimalFloat, mean, milliseconds, rational, render, sub, timestamp, UnsupportedValue, variance, type Rational } from "./restore-baseline-exact.mts";
 export type BaselineVerdict = Exclude<Verdict, { verdict: "reconciliation_structurally_eligible" }> | { verdict: "baseline_derived"; baseline: string };
 export type BaselineResult = { verdict: BaselineVerdict; bytes?: Uint8Array };
@@ -49,8 +49,9 @@ export function baselineBytes(value: unknown): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(walk(value, "")) + "\n");
 }
 /** Derive only from the protected eligible result; never re-read source or target. */
-export function deriveBaseline(input: ProtectedResult, e: Expected): BaselineResult {
+export function deriveBaseline(input: ProtectedResult): BaselineResult {
   if (!input.eligible) return { verdict: input.verdict }; // B01
+  const e = input.bindings;
   const g = input.graph, ids = new Set(input.retained), roasts = g.roasts.filter((r) => ids.has(r.id));
   const telemetry = g.telemetry.filter((r) => ids.has(r.roast_id)), artifacts = g.artifacts.filter((r) => ids.has(r.roast_id)), reviews = g.reviews.filter((r) => ids.has(r.roast_id));
   const revisions = g.revisions.filter((r) => ids.has(r.cloud_roast_id)), tombstones = input.expected_tombstones;

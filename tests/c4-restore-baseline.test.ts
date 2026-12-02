@@ -24,7 +24,7 @@ export function admission(f: Fixture): EligibleResult {
   const result = reconcile(captureBytes(f), manifest, canonical(f.g), canonical(f.p), expected(f));
   expect(result.verdict.verdict).toBe("reconciliation_structurally_eligible"); if (!result.eligible) throw new Error("synthetic fixture not eligible"); return result;
 }
-export const derive = (f: Fixture) => deriveBaseline(admission(refresh(f)), expected(f));
+export const derive = (f: Fixture) => deriveBaseline(admission(refresh(f)));
 export function record(f: Fixture) { const r = derive(f); expect(r.verdict.verdict).toBe("baseline_derived"); return JSON.parse(new TextDecoder().decode(r.bytes!)); }
 export function setPath(f: Fixture, id: string, index: number, text: string | null, state = index < 4 ? "string" : "number") { const p = f.g.roasts.find((r) => r.id === id)!.paths[index]; p.text = text; p.state = text === null ? "null" : state; }
 const pending = (reason: string) => ({ verdict: { verdict: "evidence_incomplete", reason } });
@@ -36,7 +36,7 @@ function ranked(elapsed: string[], temps: (string | null)[], event = "1970-01-01
 it("B01 checks the specified witness", () => {
   const f = baselineFixture(), e = expected(f); e.capture = ref(999);
   const input = reconcile(captureBytes(f), manifest, canonical(f.g), canonical(f.p), e);
-  expect(deriveBaseline(input, e)).toEqual({ verdict: { verdict: "evidence_rejected", reason: "capture_unverified" } });
+  expect(deriveBaseline(input)).toEqual({ verdict: { verdict: "evidence_rejected", reason: "capture_unverified" } });
 });
 describe("complete artifact admission", () => {
   it("B02 checks the specified witness", () => { const f = baselineFixture(); f.g.artifacts[0].stage_path = "@other/" + f.g.roasts[0].idempotency_key + "/synthetic.json"; expect(derive(f)).toEqual(pending("artifact_path_unrecognised")); });
@@ -139,4 +139,44 @@ it("rejects an exact matched nonrelative retained stage filename at B02 admissio
 it("preserves literal nested relative retained stage names without normalization", () => {
   const f = baselineFixture(); f.g.artifacts[0].stage_path = "@app.roast_artifacts/synthetic-key-A/nested/synthetic.json"; f.g.stage_files.find((s) => s.run_key === "synthetic-key-A")!.name = "nested/synthetic.json";
   expect(record(f).stage_files).toEqual([{ run_key: "synthetic-key-A", name: "nested/synthetic.json", bytes: 10, sha256: ref(600) }]);
+});
+
+it("derives exclusively from the copied frozen eleven verified bindings after caller mutation", () => {
+  const f = baselineFixture(), caller = expected(f), verified = { ...caller };
+  const input = reconcile(captureBytes(f), manifest, canonical(f.g), canonical(f.p), caller);
+  expect(input.eligible).toBe(true); if (!input.eligible) throw new Error("synthetic fixture not eligible");
+  expect(Object.isFrozen(input)).toBe(true); expect(Reflect.set(input, "bindings", { ...caller, cloud: "synthetic-replacement" })).toBe(false);
+  expect(input.bindings).not.toBe(caller); expect(Object.isFrozen(input.bindings)).toBe(true); expect(input.bindings).toEqual(verified);
+  const original = deriveBaseline(input);
+  for (const key of Object.keys(caller) as (keyof typeof caller)[]) caller[key] = "synthetic-mutated-unverified";
+  expect(Reflect.set(input.bindings, "cloud", "synthetic-replacement")).toBe(false);
+  expect(input.bindings).toEqual(verified); expect(deriveBaseline(input)).toEqual(original);
+  const r = JSON.parse(new TextDecoder().decode(original.bytes!));
+  expect([r.cloud_commit, r.plan_commit, r.capture_cloud_commit, r.capture_plan_commit, r.source_db, r.backup, r.capture, r.manifest, r.attempt, r.graph, r.reconciliation]).toEqual([verified.cloud, verified.plan, verified.captureCloud, verified.capturePlan, verified.sourceDb, verified.backup, verified.capture, verified.manifest, verified.attempt, verified.graph, verified.reconciliation]);
+  expect(original.verdict).toEqual({ verdict: "baseline_derived", baseline: "7a9efc12cd20fe93334f9d51bc1694a384b9eca3529c97e5ea0d82f8baf8cc77" });
+});
+it("preserves a permanent legacy null deletion sequence when captured S1 dominates the floor", () => {
+  const f = baselineFixture(); f.p.tombstones = structuredClone(f.g.tombstones); f.p.revisions = structuredClone(f.g.revisions);
+  const r = record(f); expect(r.captured_s1).toBe(9); expect(r.coordination_floor).toBe(9);
+  expect(r.tombstones).toEqual([{ cloud_roast_id: null, idempotency_key: "synthetic-old-key", public_slug: "synthetic-old-slug", deletion_write_seq: null }]);
+  expect(r.counts.cloud_roasts).toBe(3); expect(r.counts.cloud_roast_tombstones).toBe(1);
+});
+it("checks an invalid retained key before a missing exact retained file", () => {
+  const f = baselineFixture(); f.g.roasts[0].idempotency_key = "bad--key"; f.g.artifacts[0].stage_path = "@app.roast_artifacts/bad--key/missing";
+  f.g.stage_files = []; expect(derive(f)).toEqual(pending("unsupported_run_key"));
+});
+it("checks a missing retained file before a non-excluded unmatched file", () => {
+  const f = baselineFixture(); f.g.stage_files = [{ run_key: "unknown-key", name: "unreferenced", bytes: 1, sha256: ref(999) }];
+  expect(derive(f)).toEqual({ verdict: { verdict: "evidence_rejected", reason: "artifact_file_missing" } });
+});
+it("checks unmatched stage files before a used unsupported arithmetic operand", () => {
+  const f = baselineFixture(); setPath(f, "A", 4, "1e400"); f.g.stage_files.push({ run_key: "unknown-key", name: "unreferenced", bytes: 1, sha256: ref(999) });
+  expect(derive(f)).toEqual(pending("unmatched_stage_file"));
+});
+it("distinguishes explicit null from absence in presence while preserving null arithmetic", () => {
+  const f = baselineFixture(); setPath(f, "A", 4, null);
+  const present = record(f), row = hash(new TextEncoder().encode("roastpilot/c9-c4/roast-row/v1\nA"));
+  expect(present.presence.rows.find((r: { row: string }) => r.row === row).present).toBe("100010"); expect(present.profiles[0].paths[4]).toEqual({ path: "development_time_percent", count: 1 }); expect(present.reference_summaries[0].development_percent_avg).toBeNull();
+  f.g.roasts[0].paths[4].state = "absent"; const absent = record(f);
+  expect(absent.presence.rows.find((r: { row: string }) => r.row === row).present).toBe("100000"); expect(absent.profiles[0].paths[4]).toEqual({ path: "development_time_percent", count: 0 }); expect(absent.reference_summaries[0].development_percent_avg).toBeNull();
 });

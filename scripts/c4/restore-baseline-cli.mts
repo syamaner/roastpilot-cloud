@@ -6,7 +6,7 @@ import { isDirectEntry, readReconciliation, type CliResponse } from "./restore-r
 export function runRestoreBaselineCli(args: readonly string[], read: (path: string) => Uint8Array = readFileSync): CliResponse {
   const input = readReconciliation(args, read, "restore-baseline-cli");
   if ("response" in input) return input.response;
-  const { verdict } = deriveBaseline(input.result, input.expected);
+  const { verdict } = deriveBaseline(input.result);
   return { exit: verdict.verdict === "baseline_derived" ? 0 : 1, stdout: JSON.stringify(verdict) + "\n", stderr: "" };
 }
 if (isDirectEntry(process.argv[1], import.meta.url)) {

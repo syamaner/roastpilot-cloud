@@ -21,8 +21,12 @@ it("rejects every malformed flag/token and output flag before any read", () => {
   expect(reader).not.toHaveBeenCalled();
 });
 it("preserves predecessor rejection, pending and STOP priorities without protected echoes", () => {
-  const cases = [() => { const f = usable(); f.u.exports[0].files[0].retained = null; rebind(f); return f; }, () => { const f = usable(); f.p.observation = "unreachable"; f.p.session = null; f.p.context = null; f.p.boundary = null; f.p.statements = []; f.p.tombstones = null; f.p.revisions = null; return f; }, () => { const f = usable(); f.p.boundary!.s0_seq = f.p.boundary!.s1_seq = 9; return f; }];
-  for (const build of cases) { const f = build(); f.g.artifacts[0].stage_path = "synthetic-secret-private-path"; const before = runRestoreReconciliationCli(argv(f), read(f)); expect(before.exit).toBe(1); expect(runRestoreBaselineCli(argv(f), read(f))).toEqual(before); }
+  const cases = [
+    { build: () => { const f = usable(); f.u.exports[0].files[0].retained = null; rebind(f); return f; }, expected: response("evidence_rejected", "capture_unverified") },
+    { build: () => { const f = usable(); f.p.observation = "unreachable"; f.p.session = null; f.p.context = null; f.p.boundary = null; f.p.statements = []; f.p.tombstones = null; f.p.revisions = null; return f; }, expected: response("evidence_incomplete", "source_unobserved") },
+    { build: () => { const f = usable(); f.p.boundary!.s0_seq = f.p.boundary!.s1_seq = 9; return f; }, expected: response("reconciliation_stopped", "source_discontinuity") },
+  ];
+  for (const { build, expected } of cases) { const f = build(); f.g.artifacts[0].stage_path = "synthetic-secret-private-path"; expect(runRestoreReconciliationCli(argv(f), read(f))).toEqual(expected); expect(runRestoreBaselineCli(argv(f), read(f))).toEqual(expected); }
 });
 it("stops at each unreadable protected input with fixed response and no exception echo", () => {
   const f = usable(); for (const failed of ["capture", "manifest", "graph", "packet"]) { const reader = vi.fn((p: string) => { if (p === failed) throw new Error("synthetic-private-exception"); return read(f)(p); }); expect(runRestoreBaselineCli(argv(f), reader)).toEqual(response("evidence_rejected", "unreadable")); expect(reader.mock.calls.at(-1)).toEqual([failed]); }

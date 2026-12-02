@@ -9,7 +9,7 @@ const usageText = (name: UsageName) => "usage: " + name + " " + flags.map((f, i)
 export type CliResponse = { exit: number; stdout: string; stderr: string };
 const unreadable = () => ({ exit: 1, stdout: '{"verdict":"evidence_rejected","reason":"unreadable"}\n', stderr: "" });
 /** Read four protected files in order and emit a fixed structural response only. */
-export function readReconciliation(args: readonly string[], read: (path: string) => Uint8Array, name: UsageName): { response: CliResponse } | { result: ProtectedResult; expected: Expected } {
+export function readReconciliation(args: readonly string[], read: (path: string) => Uint8Array, name: UsageName): { response: CliResponse } | { result: ProtectedResult } {
   const usage = usageText(name);
   if (args.length !== 30) return { response: { exit: 2, stdout: "", stderr: usage } }; // A01
   const v = flags.map((_, i) => args[i * 2 + 1]);
@@ -18,7 +18,7 @@ export function readReconciliation(args: readonly string[], read: (path: string)
   try { capture = read(v[11]); manifest = read(v[12]); graph = read(v[13]); packet = read(v[14]); } catch { return { response: unreadable() }; }
   if (manifest.length === 0) return { response: unreadable() }; // A02
   const e: Expected = { cloud: v[0], plan: v[1], captureCloud: v[2], capturePlan: v[3], sourceDb: v[4], backup: v[5], capture: v[6], manifest: v[7], attempt: v[8], graph: v[9], reconciliation: v[10] };
-  return { result: reconcile(capture, manifest, graph, packet, e), expected: e };
+  return { result: reconcile(capture, manifest, graph, packet, e) };
 }
 /** Preserve the original public reconciliation protocol. */
 export function runRestoreReconciliationCli(args: readonly string[], read: (path: string) => Uint8Array = readFileSync): CliResponse {
