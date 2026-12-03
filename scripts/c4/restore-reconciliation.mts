@@ -14,9 +14,23 @@ const packetSchema = z.strictObject({
 export type Packet = z.infer<typeof packetSchema>;
 export type Expected = Bindings & { backup: string; captureCloud: string; capturePlan: string; attempt: string; graph: string; reconciliation: string };
 export type Verdict = { verdict: "evidence_rejected" | "evidence_incomplete" | "reconciliation_stopped"; reason: string } | { verdict: "reconciliation_structurally_eligible"; reconciliation: string };
-export type ProtectedResult = { verdict: Verdict; graph?: Graph; retained?: string[]; excluded?: string[]; expected_tombstones?: Tombstone[] };
-const reject = (reason: string): ProtectedResult => ({ verdict: { verdict: "evidence_rejected", reason } });
-const stop = (reason: string): ProtectedResult => ({ verdict: { verdict: "reconciliation_stopped", reason } });
+const eligibleBrand: unique symbol = Symbol("restore-reconciliation-eligible");
+export type DeepReadonly<T> = { readonly [K in keyof T]: DeepReadonly<T[K]> };
+export type EligibleResult = DeepReadonly<{ [eligibleBrand]: true; bindings: Expected; eligible: true; verdict: Extract<Verdict, { verdict: "reconciliation_structurally_eligible" }>; graph: Graph; retained: string[]; excluded: string[]; expected_tombstones: Tombstone[]; captured_s1: number }>;
+const issued = new WeakSet<EligibleResult>();
+/** Check the actual in-process issuer identity, including against branded copies. */
+export function isIssuedEligibility(input: EligibleResult): boolean { return issued.has(input); }
+// Only reconciler-owned JSON/schema objects and newly allocated arrays enter here.
+function deepFreeze<T>(value: T): DeepReadonly<T> {
+  if (value !== null && typeof value === "object") { // S02
+    for (const child of Object.values(value)) deepFreeze(child);
+    Object.freeze(value);
+  }
+  return value as DeepReadonly<T>;
+}
+export type ProtectedResult = EligibleResult | { eligible: false; verdict: Exclude<Verdict, { verdict: "reconciliation_structurally_eligible" }>; graph?: never; retained?: never; excluded?: never; expected_tombstones?: never; captured_s1?: never };
+const reject = (reason: string): ProtectedResult => ({ eligible: false, verdict: { verdict: "evidence_rejected", reason } });
+const stop = (reason: string): ProtectedResult => ({ eligible: false, verdict: { verdict: "reconciliation_stopped", reason } });
 function checkPacket(bytes: Uint8Array, e: Expected): Packet | string {
   const parsed = packetSchema.safeParse(decode(bytes));
   if (!parsed.success) return "schema";
@@ -31,7 +45,8 @@ function checkPacket(bytes: Uint8Array, e: Expected): Packet | string {
   return p;
 }
 /** Verify protected offline inputs; the public verdict never conveys operator acceptance. */
-export function reconcile(captureBytes: Uint8Array, manifest: Uint8Array, graphBytes: Uint8Array, packetBytes: Uint8Array, e: Expected): ProtectedResult {
+export function reconcile(captureBytes: Uint8Array, manifest: Uint8Array, graphBytes: Uint8Array, packetBytes: Uint8Array, expected: Expected): ProtectedResult {
+  const e: Readonly<Expected> = Object.freeze({ cloud: expected.cloud, plan: expected.plan, captureCloud: expected.captureCloud, capturePlan: expected.capturePlan, sourceDb: expected.sourceDb, backup: expected.backup, capture: expected.capture, manifest: expected.manifest, attempt: expected.attempt, graph: expected.graph, reconciliation: expected.reconciliation });
   if (sha256Hex(captureBytes) !== e.capture) return reject("capture_unverified"); // A03
   if (sha256Hex(manifest) !== e.manifest) return reject("capture_unverified"); // A04
   const verified = verifyCaptureEvidence(captureBytes, { cloud: e.captureCloud, plan: e.capturePlan, sourceDb: e.sourceDb, backup: e.backup, manifest: e.manifest });
@@ -46,7 +61,7 @@ export function reconcile(captureBytes: Uint8Array, manifest: Uint8Array, graphB
   const u = decode(captureBytes) as Capture;
   const captured = checkCaptured(g, u);
   if (captured !== null) return reject(captured);
-  if (p.observation === "unreachable") return { verdict: { verdict: "evidence_incomplete", reason: "source_unobserved" } }; // P01
+  if (p.observation === "unreachable") return { eligible: false, verdict: { verdict: "evidence_incomplete", reason: "source_unobserved" } }; // P01
   if (p.session === u.session) return reject("observation_binding"); // O01
   if (duplicate(p.statements.map((s) => s.query)) || p.statements.some((s) => u.statements.some((c) => c.query === s.query))) return reject("observation_binding"); // O02
   if (p.statements.length !== 13 || p.statements.some((s, i) => s.ordinal !== i + 1 || (i === 12 ? s.kind !== "commit" && s.kind !== "rollback" : s.kind !== kinds[i]))) return reject("observation_binding"); // O03
@@ -73,5 +88,7 @@ export function reconcile(captureBytes: Uint8Array, manifest: Uint8Array, graphB
   const retained = g.roasts.filter((r) => !excluded.includes(r.id)).map((r) => r.id);
   if (rv.some((r) => retained.includes(r.cloud_roast_id) && r.accepted_write_seq > s1)) return stop("newer_acknowledgement"); // R06
   if (retained.some((id) => !same(g.revisions.filter((r) => r.cloud_roast_id === id), rv.filter((r) => r.cloud_roast_id === id)))) return stop("changed_revision"); // R07
-  return { verdict: { verdict: "reconciliation_structurally_eligible", reconciliation: sha256Hex(packetBytes) }, graph: g, retained, excluded, expected_tombstones: [...g.tombstones, ...newer] };
+  const result = deepFreeze<EligibleResult>({ [eligibleBrand]: true, bindings: e, eligible: true, captured_s1: s1, verdict: { verdict: "reconciliation_structurally_eligible", reconciliation: sha256Hex(packetBytes) }, graph: g, retained, excluded, expected_tombstones: [...g.tombstones, ...newer] });
+  issued.add(result);
+  return result;
 }
