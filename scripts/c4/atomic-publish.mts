@@ -1,7 +1,7 @@
 /** Same-directory, no-overwrite publication within an operator-selected private boundary. */
 import { constants, openSync, fstatSync, fchmodSync, writeSync, fsyncSync, closeSync, linkSync, unlinkSync, realpathSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 export type TempState = "clean" | "retained";
 export type PublicationOutcome = { verdict: "publication_failed"; reason: "exists" | "failed_before_publish" | "unsupported_platform"; temp: TempState; exit: 1 } | { verdict: "baseline_published" | "baseline_published_unsynced"; temp: TempState; exit: 0 | 1 };
 /** Consumer-owned local operations; descriptors and flags stay inside this adapter. */
@@ -41,7 +41,12 @@ export function publishCanonical(destination: string, bytes: Uint8Array, deps: P
     directory = deps.fs.openDirectory(parent);
     const stat = deps.fs.directory(directory);
     if (!stat.directory || stat.uid !== deps.user() || (stat.mode & 0o077) !== 0) throw new Error(); // P04
-    const candidate = join(parent, ".restore-baseline-" + deps.name() + ".tmp");
+    const nonce = deps.name();
+    if (typeof nonce !== "string" || !/^[0-9A-Za-z_-]+$/.test(nonce)) throw new Error();
+    // ASCII ! stays significant under native case/canonical normalization. NFKD
+    // is conservative namespace inspection only; the destination stays literal.
+    const prefix = basename(destination).normalize("NFKD").includes("!") ? ".restore-baseline-" : ".!restore-baseline-"; // P15
+    const candidate = join(parent, prefix + nonce + ".tmp");
     file = deps.fs.create(candidate, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); // P05
     temporary = candidate;
     deps.fs.chmod(file, 0o600); // P06

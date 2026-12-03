@@ -1,6 +1,6 @@
 import { constants, chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { spawn } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 import { nativePublication, publishCanonical, validOutputPath, type PublicationDependencies } from "../scripts/c4/atomic-publish.mts";
@@ -20,12 +20,12 @@ it("admits only absolute canonical spelling, with literal ordinary whitespace", 
 });
 it("P03 checks the specified witness", () => { const f = fake(); f.deps.platform = "win32"; expect(publishCanonical(destination, bytes, f.deps)).toEqual(fail("unsupported_platform")); expect(f.fs.realpath).not.toHaveBeenCalled(); });
 it("P04 checks the specified witness", () => { const f = fake(); f.fs.directory.mockReturnValue({ directory: true, uid: 99, mode: 0o40700 }); expect(publishCanonical(destination, bytes, f.deps)).toEqual(fail()); expect(f.fs.create).not.toHaveBeenCalled(); });
-it("P05 checks the specified witness", () => { const f = fake(); f.fs.create.mockImplementation(() => { throw { code: "EEXIST" }; }); expect(publishCanonical(destination, bytes, f.deps)).toEqual(fail()); expect(f.fs.create).toHaveBeenCalledWith("/synthetic-private/.restore-baseline-fixed.tmp", constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); expect(f.fs.unlink).not.toHaveBeenCalled(); });
+it("P05 checks the specified witness", () => { const f = fake(); f.fs.create.mockImplementation(() => { throw { code: "EEXIST" }; }); expect(publishCanonical(destination, bytes, f.deps)).toEqual(fail()); expect(f.fs.create).toHaveBeenCalledWith("/synthetic-private/.!restore-baseline-fixed.tmp", constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); expect(f.fs.unlink).not.toHaveBeenCalled(); });
 it("P06 checks the specified witness", () => { const f = fake(); expect(publishCanonical(destination, bytes, f.deps)).toEqual(success()); expect(f.fs.chmod).toHaveBeenCalledWith(11, 0o600); });
 it("P07 checks the specified witness", () => { const f = fake(); f.fs.write.mockReturnValueOnce(0).mockReturnValue(bytes.length); expect(publishCanonical(destination, bytes, f.deps)).toEqual(fail()); expect(f.fs.write).toHaveBeenCalledTimes(1); expect(f.fs.link).not.toHaveBeenCalled(); });
 it("P08 checks the specified witness", () => { const f = fake(); expect(publishCanonical(destination, bytes, f.deps)).toEqual(success()); expect(f.events).toEqual(["chmod", "write", "sync11", "close11", "link", "unlink", "sync10", "close10"]); });
-it("P09 checks the specified witness", () => { const f = fake(); f.fs.link.mockImplementation(() => { throw { code: "EEXIST" }; }); expect(publishCanonical(destination, bytes, f.deps)).toEqual(fail("exists")); expect(f.fs.unlink).toHaveBeenCalledWith("/synthetic-private/.restore-baseline-fixed.tmp"); });
-it("P10 checks the specified witness", () => { const f = fake(); f.fs.write.mockImplementation(() => { throw new Error("synthetic protected content"); }); expect(publishCanonical(destination, bytes, f.deps)).toEqual(fail()); expect(f.fs.unlink.mock.calls).toEqual([["/synthetic-private/.restore-baseline-fixed.tmp"]]); });
+it("P09 checks the specified witness", () => { const f = fake(); f.fs.link.mockImplementation(() => { throw { code: "EEXIST" }; }); expect(publishCanonical(destination, bytes, f.deps)).toEqual(fail("exists")); expect(f.fs.unlink).toHaveBeenCalledWith("/synthetic-private/.!restore-baseline-fixed.tmp"); });
+it("P10 checks the specified witness", () => { const f = fake(); f.fs.write.mockImplementation(() => { throw new Error("synthetic protected content"); }); expect(publishCanonical(destination, bytes, f.deps)).toEqual(fail()); expect(f.fs.unlink.mock.calls).toEqual([["/synthetic-private/.!restore-baseline-fixed.tmp"]]); });
 it("P11 checks the specified witness", () => { const f = fake(); f.fs.unlink.mockImplementation(() => { throw new Error(); }); expect(publishCanonical(destination, bytes, f.deps)).toEqual(success("retained", 1)); expect(f.fs.sync).toHaveBeenCalledWith(10); expect(f.fs.close).toHaveBeenCalledWith(10); });
 it("P12 checks the specified witness", () => { const f = fake(); f.fs.sync.mockImplementation((fd) => { if (fd === 10) throw new Error(); }); expect(publishCanonical(destination, bytes, f.deps)).toEqual({ verdict: "baseline_published_unsynced", temp: "clean", exit: 1 }); });
 describe("post-link precedence", () => {
@@ -61,7 +61,7 @@ it("native collisions preserve existing file, dangling symlink and foreign stagi
   const dir = scratch(); try {
     const out = join(dir, "existing"); writeFileSync(out, "synthetic existing"); expect(publishCanonical(out, bytes)).toEqual(fail("exists")); expect(readFileSync(out, "utf8")).toBe("synthetic existing");
     const dangling = join(dir, "dangling"); symlinkSync(join(dir, "absent"), dangling); expect(publishCanonical(dangling, bytes)).toEqual(fail("exists")); expect(statSync(out).isFile()).toBe(true);
-    const temp = join(dir, ".restore-baseline-fixed.tmp"); writeFileSync(temp, "foreign staging"); expect(publishCanonical(join(dir, "new"), bytes, { ...nativePublication, name: () => "fixed" })).toEqual(fail()); expect(readFileSync(temp, "utf8")).toBe("foreign staging");
+    const temp = join(dir, ".!restore-baseline-fixed.tmp"); writeFileSync(temp, "foreign staging"); expect(publishCanonical(join(dir, "new"), bytes, { ...nativePublication, name: () => "fixed" })).toEqual(fail()); expect(readFileSync(temp, "utf8")).toBe("foreign staging");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 it("native admission rejects missing, symlinked and shared parents", () => {
@@ -93,4 +93,22 @@ it("native publication stays invisible while a deterministic partial-copy seam i
     const code = `import {publishCanonical,nativePublication} from ${JSON.stringify(url)}; import {readSync} from 'node:fs'; let first=true; const fs={...nativePublication.fs,write(fd,b,o,n){if(first){first=false; const written=nativePublication.fs.write(fd,b,o,3); process.stdout.write('ready\\n'); readSync(0,new Uint8Array(1),0,1,null); return written;} return nativePublication.fs.write(fd,b,o,n);}}; const result=publishCanonical(process.argv[1],new TextEncoder().encode('synthetic blocked bytes\\n'),{...nativePublication,fs}); process.stdout.write(JSON.stringify(result));`;
     await new Promise<void>((resolve, reject) => { const child = spawn(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", code, out], { env: { NODE_ENV: "test" } }); let stdout = "", stderr = "", released = false; child.stdout.on("data", (chunk) => { stdout += chunk; if (!released && stdout.startsWith("ready\n")) { try { expect(existsSync(out)).toBe(false); const staging = readdirSync(dir); expect(staging).toHaveLength(1); expect(readFileSync(join(dir, staging[0]), "utf8")).toBe("syn"); released = true; child.stdin.end("x"); } catch (e) { child.kill(); reject(e); } } }); child.stderr.on("data", (chunk) => { stderr += chunk; }); child.on("error", reject); child.on("close", (status) => { try { expect(status).toBe(0); expect(stderr).toBe(""); expect(released).toBe(true); expect(JSON.parse(stdout.slice("ready\n".length))).toEqual(success()); expect(readFileSync(out, "utf8")).toBe("synthetic blocked bytes\n"); resolve(); } catch (e) { reject(e); } }); });
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+it("P15 checks the specified witness", () => {
+  for (const name of [".restore-baseline-fixed.tmp", ".RESTORE-BASELINE-FIXED.TMP", ".!restore-baseline-fixed.tmp", ".!RESTORE-BASELINE-FIXED.TMP", ".！restore-baseline-fixed.tmp", "ordinary output"]) {
+    const dir = scratch(); try {
+      const out = join(dir, name), observed: boolean[] = [], staging: string[] = [];
+      const fs = { ...nativePublication.fs, create: (p: string, flags: number, mode: number) => { staging.push(p); return nativePublication.fs.create(p, flags, mode); }, write: (fd: number, b: Uint8Array, offset: number, length: number) => { observed.push(existsSync(out)); return nativePublication.fs.write(fd, b, offset, length); } };
+      const result = publishCanonical(out, bytes, { ...nativePublication, name: () => "fixed", fs });
+      expect(observed, "P15 final-name visibility").not.toContain(true); expect(observed.length).toBeGreaterThan(0);
+      expect(result).toEqual(success()); expect(staging).toHaveLength(1);
+      expect(basename(staging[0]).normalize("NFKD").toLowerCase()).not.toBe(name.normalize("NFKD").toLowerCase());
+      expect(basename(staging[0]).includes("!")).not.toBe(name.normalize("NFKD").includes("!"));
+      expect(readFileSync(out)).toEqual(Buffer.from(bytes)); expect(statSync(out).mode & 0o777).toBe(0o600); expect(readdirSync(dir)).toEqual([name]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+it("rejects invalid injected nonces before create, without restricting operator filenames", () => {
+  for (const nonce of ["", "bad!nonce", "bad/nonce", "bad\\nonce", "bad\nnonce", undefined]) { const f = fake(); f.deps.name = () => nonce as unknown as string; expect(publishCanonical(destination, bytes, f.deps)).toEqual(fail()); expect(f.fs.create).not.toHaveBeenCalled(); expect(f.fs.unlink).not.toHaveBeenCalled(); expect(f.fs.close).toHaveBeenCalledWith(10); }
 });
