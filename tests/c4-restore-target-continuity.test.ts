@@ -348,7 +348,7 @@ it("K03 checks the specified witness", () => {
 });
 it("K04 checks the specified witness", () => {
   const f = sample("pre_put"); f.supplements[1].observations.stage.value = null; f.supplements[1].observations.stage.status = "unobserved";
-  refresh(f); const slots = [...f.inputs.observations]; slots[1] = { ...slots[1], supplement: encode({ phase: "pre_put", observations: {} }) };
+  refresh(f); const slots = [...f.inputs.observations]; slots[1] = { ...slots[1], supplement: encode({ ...f.supplements[1], observations: {} }) };
   f.inputs = { ...f.inputs, observations: slots }; f.record.phases[1].supplement = hash(slots[1].supplement!); envelope(f);
   expect(verify(f)).toMatchObject({ stageResidual: true, reason: "schema" });
 });
@@ -556,4 +556,183 @@ it("K106 checks the specified witness", () => {
   slots[1] = { ...slots[1], supplement: bytes }; f.inputs = { ...f.inputs, observations: slots };
   f.record.phases[1].supplement = hash(bytes); envelope(f);
   expect(verify(f)).toMatchObject({ reason: "schema", responsibility: "isolate_target", stageResidual: true });
+});
+
+
+it("K107 checks the specified witness", () => {
+  const f = sample("preflight");
+  for (const lastPhase of ["pre_put", "post_put", "pre_commit"] as const) {
+    f.expectation = { ...f.expectation, lastPhase };
+    expect(verify(f)).toMatchObject({ reason: "phase_order", responsibility: "rollback_rows" });
+  }
+});
+it("K108 checks the specified witness", () => {
+  const f = sample("preflight");
+  const text = new TextDecoder().decode(f.inputs.preflight).replace('"value":0}}}', '"value":1,"value":0}}}');
+  expect(text).not.toBe(new TextDecoder().decode(f.inputs.preflight));
+  f.inputs = { ...f.inputs, preflight: new TextEncoder().encode(text) };
+  f.expectation = { ...f.expectation, preflightDigest: hash(f.inputs.preflight) };
+  f.record.preflight = f.expectation.preflightDigest; envelope(f);
+  expect(verify(f)).toMatchObject({ reason: "not_canonical", stageResidual: true });
+  const g = sample("preflight"); matched(g); expect(verify(g).stageResidual).toBe(false);
+});
+it("K109 checks the specified witness", () => {
+  const f = sample("preflight"); f.expectation = { ...f.expectation, continuityDigest: ref(42) };
+  expect(verify(f)).toMatchObject({ reason: "continuity_digest_mismatch", stageResidual: true });
+  const g = sample("pre_put"); g.states[1].attempt = ref(42); refresh(g);
+  expect(verify(g)).toMatchObject({ reason: "phase_binding_mismatch", stageResidual: true, responsibility: "rollback_rows" });
+});
+it("K110 checks the specified witness", () => {
+  const result = verify(sample("preflight"));
+  expect(Object.isFrozen(result.outstanding)).toBe(true);
+  expect(() => (result.outstanding as string[]).pop()).toThrow();
+  expect(verify(sample("preflight")).outstanding).toContain("disconnected_writers");
+});
+it("K111 checks the specified witness", () => {
+  const f = sample("post_restore", ref(906));
+  f.expectation = { ...f.expectation, readSession: f.expectation.preflight.session };
+  f.record.phases[4].session = f.states[4].session = f.supplements[4].session = f.expectation.preflight.session;
+  refresh(f); check(f, "read_binding_mismatch");
+  matched(sample("post_restore", ref(9901))); matched(sample("post_restore", null));
+});
+function stoppedSource(f: Sample) {
+  f.f.p.boundary!.s0_seq = f.f.p.boundary!.s1_seq = 9;
+  f.inputs = { ...f.inputs, reconciliation: canonical(f.f.p) };
+  f.expectation = { ...f.expectation, reconciliation: expected(f.f) };
+  f.record.reconciliation = f.expectation.reconciliation.reconciliation; envelope(f);
+}
+function sameName(f: Sample) {
+  f.expectation = { ...f.expectation, preflight: { ...f.expectation.preflight, target_db: "ROASTPILOT_DEV" } };
+  f.record.target_db = "ROASTPILOT_DEV"; Object.assign(f.pre, { target_db: "ROASTPILOT_DEV" });
+  f.pre.observations.context.value!.database = "ROASTPILOT_DEV"; replacePreflight(f);
+}
+it("K112 checks the specified witness", () => {
+  const f = sample("preflight"); sameName(f);
+  check(f, "same_name_authority", "evidence_incomplete"); stoppedSource(f);
+  check(f, "source_discontinuity", "reconciliation_stopped", { check: "baseline" });
+  const g = sample("preflight"); supplementPending(g);
+  g.pre.observations.stage.status = "indeterminate"; g.pre.observations.stage.value = null; replacePreflight(g);
+  check(g, "observation_incomplete", "evidence_incomplete");
+  g.inputs = { ...g.inputs, capture: g.inputs.capture.slice(0, -1) };
+  check(g, "capture_unverified", "evidence_rejected", { check: "baseline" });
+});
+it("K113 checks the specified witness", () => {
+  const f = sample("pre_put"), secret = "PRIVATE_THROW_SENTINEL_PATH_QUERY";
+  const spy = vi.spyOn(stateProducer, "verifyTargetState").mockImplementation(() => { throw Error(secret); });
+  try {
+    check(f, "upstream_rejected", "evidence_rejected", { responsibility: "isolate_target", stageResidual: true });
+    expect(JSON.stringify(verify(f))).not.toContain(secret);
+  } finally { spy.mockRestore(); }
+  stateMismatch(f); refresh(f); check(f, "retained_roasts_mismatch");
+});
+it("uses each predecessor canonical encoder for conflicting observation bytes", () => {
+  const f = sample("pre_put");
+  // State canonicalisation sorts retained rows; supplement canonicalisation preserves profile tuples.
+  f.states[1].observations.retained_roasts.value!.reverse(); refresh(f);
+  matched(f); expect(verify(f).stageResidual).toBe(false);
+  const slots = [...f.inputs.observations];
+  slots[1] = { ...slots[1], state: encode(f.states[1]) };
+  f.inputs = { ...f.inputs, observations: slots }; f.record.phases[1].state = hash(slots[1].state!); envelope(f);
+  expect(verify(f)).toMatchObject({ reason: "not_canonical", stageResidual: true });
+});
+
+it("paired real chains retain later state and supplement failures and incomplete PUT duties", () => {
+  for (const phase of ["pre_commit", "post_restore"] as const) {
+    const i = phases.indexOf(phase), f = sample(phase);
+    matched(f); stateMismatch(f, i); supplementPending(f, i); refresh(f);
+    check(f, "retained_roasts_mismatch", "evidence_rejected", { phase, check: "state", responsibility: phase === "pre_commit" ? "rollback_rows" : "isolate_target", stageResidual: true });
+    f.states[i].observations.retained_roasts.value![0].operator_rating = 3; refresh(f);
+    check(f, "observation_incomplete", "evidence_incomplete", { phase, check: "supplement" });
+    f.supplements[i].observations.stage.status = "observed";
+    f.supplements[i].observations.stage.value = { reported_rows: 2, entries: [artifact()] }; refresh(f);
+    check(f, "stage_count_mismatch", "evidence_rejected", { phase, check: "supplement" });
+  }
+  const f = sample("post_put"); matched(f); supplementPending(f, 2); refresh(f);
+  check(f, "observation_incomplete", "evidence_incomplete", { phase: "post_put", responsibility: "rollback_rows", stageResidual: true });
+});
+it("paired final independent read bindings and read-only claims are enforced", () => {
+  for (const field of ["readSession", "readTransaction"] as const) for (const value of [null, ref(42)]) {
+    const f = sample("post_restore", field === "readTransaction" && value === null ? ref(9901) : null);
+    matched(f); f.expectation = { ...f.expectation, [field]: value };
+    check(f, field === "readSession" && value === null ? "commit_status_mismatch" : field === "readSession" ? "session_mismatch" : "transaction_mismatch");
+  }
+  const f = sample(); matched(f); f.record.phases[4].read_only = false; envelope(f); check(f, "read_binding_mismatch");
+});
+it("paired phase extent and final commit status cannot admit incomplete execution", () => {
+  for (const phase of ["post_put", "pre_commit", "post_restore"] as const) for (const executionExtent of ["before_copy", "open_before_put", "unknown"] as const) {
+    const f = sample(phase); matched(f); f.expectation = { ...f.expectation, executionExtent }; check(f, "execution_extent_mismatch");
+  }
+  for (const commitStatus of ["unknown", "not_attempted"] as const) {
+    const f = sample(); matched(f); f.expectation = { ...f.expectation, commitStatus }; check(f, "commit_status_mismatch");
+  }
+  const f = sample("pre_commit"); matched(f); f.record.phases.push(sample().record.phases[4]); envelope(f); check(f, "phase_order");
+});
+it("paired queries cannot be reused across phases, preflight or commit", () => {
+  for (const query of [ref(3100), ref(904), ref(9999)]) {
+    const f = sample(); matched(f); f.supplements[4].observations.stage.query = query; refresh(f); check(f, "query_reuse");
+  }
+});
+
+it("K114 checks the specified witness", () => {
+  const f = sample("preflight"); f.pre.observations.stage.status = "indeterminate"; f.pre.observations.stage.value = null; replacePreflight(f);
+  f.inputs = { ...f.inputs, capture: f.inputs.capture.slice(0, -1) };
+  check(f, "capture_unverified", "evidence_rejected", { check: "baseline" });
+});
+it("K115 checks the specified witness", () => {
+  const f = sample("preflight"); sameName(f);
+  check(f, "same_name_authority", "evidence_incomplete", { check: "preflight" });
+});
+it("later incomplete inventory and competing failures keep phase-specific duties", () => {
+  const put = sample("post_put"); matched(put);
+  put.supplements[2].observations.stage.value = { reported_rows: 0, entries: [] }; refresh(put);
+  check(put, "stage_missing", "evidence_rejected", { phase: "post_put", responsibility: "rollback_rows", stageResidual: true });
+  for (const phase of ["pre_commit", "post_restore"] as const) {
+    const f = sample(phase), i = phases.indexOf(phase);
+    f.states[i].observations.counts.status = "indeterminate"; f.states[i].observations.counts.value = null;
+    f.supplements[i].observations.stage.value!.reported_rows = 2; refresh(f);
+    check(f, "stage_count_mismatch", "evidence_rejected", { phase, check: "supplement", responsibility: phase === "pre_commit" ? "rollback_rows" : "isolate_target" });
+    f.supplements[i].observations.stage.value!.reported_rows = 1; refresh(f);
+    check(f, "observation_incomplete", "evidence_incomplete", { phase, check: "state" });
+  }
+});
+it("preflight malformed and integrity-conflicting evidence retains stage duties", () => {
+  for (const bytes of [encode({ observations: { stage: { status: "observed", value: 0 } } }), new Uint8Array([255])]) {
+    const f = sample("preflight"); f.inputs = { ...f.inputs, preflight: bytes };
+    expect(verify(f)).toMatchObject({ reason: "schema", stageResidual: true });
+  }
+  for (const kind of ["state", "supplement"] as const) {
+    const f = sample("pre_put"); f.record.phases[1][kind] = ref(42); envelope(f);
+    expect(verify(f)).toMatchObject({ reason: "observation_digest_mismatch", stageResidual: true, responsibility: "rollback_rows" });
+  }
+  const f = sample("preflight"); f.record.attempt = ref(42); envelope(f);
+  expect(verify(f)).toMatchObject({ reason: "binding_mismatch", stageResidual: true });
+});
+
+it("K116 checks the specified witness", () => {
+  const f = sample("preflight");
+  f.expectation = { ...f.expectation, reconciliation: { ...f.expectation.reconciliation, sourceDb: "ROASTPILOT" } };
+  expect(verify(f)).toMatchObject({ reason: "independent_binding_mismatch", stageResidual: true });
+});
+
+it("K117 checks the specified witness", () => {
+  for (const key of ["session", "transaction"] as const) {
+    const f = sample("pre_put"); matched(f);
+    f.record.phases[1][key] = ref(42); f.states[1][key] = ref(42); f.supplements[1][key] = ref(42); refresh(f);
+    expect(verify(f)).toMatchObject({ reason: key === "session" ? "session_mismatch" : "transaction_mismatch", stageResidual: true, responsibility: "rollback_rows" });
+  }
+});
+it("K118 checks the specified witness", () => {
+  for (const kind of ["state", "supplement"] as const) {
+    const f = sample("pre_put");
+    Object.assign(kind === "state" ? f.states[1] : f.supplements[1], { extra: true }); refresh(f);
+    expect(verify(f)).toMatchObject({ reason: "schema", stageResidual: true, responsibility: "rollback_rows" });
+    stoppedSource(f);
+    expect(verify(f)).toMatchObject({ reason: "source_discontinuity", stageResidual: true, responsibility: "rollback_rows" });
+  }
+});
+it("same write session permits a fresh read transaction and rejects reuse across read sessions", () => {
+  const f = sample("post_restore", ref(9901));
+  f.expectation = { ...f.expectation, readSession: f.expectation.preflight.session };
+  f.record.phases[4].session = f.states[4].session = f.supplements[4].session = f.expectation.preflight.session; refresh(f); matched(f);
+  const g = sample("post_restore", ref(906)); check(g, "read_binding_mismatch");
 });
