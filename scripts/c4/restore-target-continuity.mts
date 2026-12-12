@@ -177,7 +177,7 @@ function verify(inputs: TargetContinuityInputs, expected: TargetContinuityExpect
       if (bytes === null || phase === undefined) return false;
       const raw = z.record(z.string(), z.unknown()).safeParse(decode(bytes));
       return sha256Hex(bytes) !== phase[kind] || !raw.success ||
-        [[raw.data.phase, phase.phase], [raw.data.attempt, chain!.attempt], [raw.data.target_db, chain!.target_db], [raw.data.baseline, chain!.baseline], [raw.data.preflight, chain!.preflight], [raw.data.session, phase.session], [raw.data.transaction, phase.transaction]].some(([actual, binding]) => actual !== binding);
+        [[raw.data.attempt, chain!.attempt], [raw.data.target_db, chain!.target_db], [raw.data.baseline, chain!.baseline], [raw.data.preflight, chain!.preflight], [raw.data.session, phase.session], [raw.data.transaction, phase.transaction]].some(([actual, binding]) => actual !== binding);
     }));
   // Ask the original validators about malformed operands even when an earlier checkpoint wins.
   // Missing/unknown stage structure is handled by the independent stage guards below.
@@ -192,14 +192,19 @@ function verify(inputs: TargetContinuityInputs, expected: TargetContinuityExpect
       const result = kind === "state" ? verifyTargetState({ ...inputs, state: bytes }, { ...expectation, phase: phase.phase as "pre_put" | "pre_commit" | "post_restore" }) : verifyTargetSupplement({ ...inputs, supplement: bytes }, expectation);
       if (result.verdict === "target_state_structurally_matched" || result.verdict === "target_supplement_structurally_matched") return false;
       // A concrete value mismatch is inspectable; unavailable upstream evidence cannot clear an operand.
-      return !["retained_roasts_mismatch", "tombstones_mismatch", "revisions_mismatch", "counts_mismatch", "stage_count_mismatch", "stage_facts_mismatch", "quality_nonzero", "orphans_nonzero", "stale_ip_hashes_nonzero", "coordination_below_floor", "profile_nonzero", "profile_mismatch", "presence_mismatch"].includes(result.reason);
+      return !["phase_binding_mismatch", "retained_roasts_mismatch", "tombstones_mismatch", "revisions_mismatch", "counts_mismatch", "stage_count_mismatch", "stage_facts_mismatch", "quality_nonzero", "orphans_nonzero", "stale_ip_hashes_nonzero", "coordination_below_floor", "profile_nonzero", "profile_mismatch", "presence_mismatch"].includes(result.reason);
     });
   });
+  const phaseExposure = inputs.observations.some((slot, i) => [slot.state, slot.supplement].some(bytes => {
+    if (bytes === null) return false;
+    const observed = z.object({ phase: phaseSchema }).safeParse(decode(bytes));
+    return observed.success && (observed.data.phase !== "pre_put" || observed.data.phase !== chain?.phases[i]?.phase); // K78
+  }));
   const stageResidual = unresolvedObservation || preflightAmbiguous || integrityConflict || committed || ["post_put", "pre_commit", "post_restore"].includes(expected.lastPhase) || // K92 K93 K105 K109 K118
     expected.executionExtent === "put_possible" || expected.executionExtent === "unknown" ||
     !preStage.success || preStage.data.observations.stage.value > 0 || // K75 K76
     chain?.phases.some(p => p.ordinal >= 3 || ["post_put", "pre_commit", "post_restore"].includes(p.phase)) || // K77
-    rawPhases.some(p => p.success && p.data.phase !== "pre_put") || // K78
+    phaseExposure ||
     inputs.observations.some(slot => {
       const raw = z.object({ observations: z.object({ stage: z.object({ value: z.unknown() }) }) }).safeParse(decode(slot.supplement ?? new Uint8Array()));
       if (!raw.success) return slot.supplement !== null; // K04
