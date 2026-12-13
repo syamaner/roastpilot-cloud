@@ -117,6 +117,12 @@ export type TargetContinuityResult = Readonly<{
 }>;
 type Chain = z.infer<typeof continuity>;
 type Failure = { verdict: "evidence_rejected" | "evidence_incomplete" | "reconciliation_stopped"; reason: string };
+type ClosedFailure = { verdict: Failure["verdict"]; reason: Reason };
+const failureSchema = z.object({ verdict: z.enum(["evidence_rejected", "evidence_incomplete", "reconciliation_stopped"]), reason: z.string() });
+function failure(value: unknown): ClosedFailure {
+  const parsed = failureSchema.safeParse(value);
+  return parsed.success ? { verdict: parsed.data.verdict, reason: upstream(parsed.data) } : { verdict: "evidence_rejected", reason: "upstream_rejected" }; // K132 K137
+}
 
 // Unknown upstream text is never copied into the closed public diagnostic channel.
 function upstream(result: Failure): Reason {
@@ -159,7 +165,7 @@ function verify(inputs: TargetContinuityInputs, expected: TargetContinuityExpect
       return canonical.length !== bytes.length || !canonical.every((byte, index) => bytes[index] === byte);
     } catch { return true; } // K106 malformed nesting cannot clear exposure or escape as an exception.
   });
-  const uncertain = !parsed.success || !bindings.success || !canonicalMatch || slotMismatch || rawPhases.some(p => !p.success) || operandNoncanonical; // K91 K69 K70 K71 K72
+  const uncertain = !parsed.success || !bindings.success || !canonicalMatch || slotMismatch || rawPhases.some(p => !p.success) || operandNoncanonical; // K91 K69 K70 K71 K72 K135
   const committed = uncertain || expected.commitStatus !== "not_attempted" || // K94
     expected.commitQuery !== null || // K73
     expected.readSession !== null || expected.readTransaction !== null || expected.lastPhase === "post_restore" || // K86 K87 K88
@@ -287,13 +293,13 @@ function verify(inputs: TargetContinuityInputs, expected: TargetContinuityExpect
       if (phase.commit.transaction !== preflight.transaction) return fail("commit_binding_mismatch", phase.phase); // K45
     }
     const slot = inputs.observations[index];
-    if (slot === undefined) return fail("observation_missing", phase.phase, "evidence_incomplete"); // K46
+    if (slot === undefined) continue;
     const stateRequired = index === 1 || index === 3 || index === 4;
     const supplementRequired = index !== 0;
     for (const [kind, required] of [["state", stateRequired], ["supplement", supplementRequired]] as const) {
       const bytes = slot[kind], digest = phase[kind];
       if (!required && (bytes !== null || digest !== null)) return fail("observation_forbidden", phase.phase); // K47 K48 K81 K82
-      if (required && (bytes === null || digest === null)) return fail("observation_missing", phase.phase, "evidence_incomplete"); // K49 K50 K83 K84
+      if (required && bytes !== null && digest === null) return fail("observation_slots", phase.phase); // K50 K84
       if (bytes !== null) {
         if (sha256Hex(bytes) !== digest) return fail("observation_digest_mismatch", phase.phase); // K51
         if (!remember(bytes)) return fail("query_reuse", phase.phase); // K52
@@ -312,14 +318,14 @@ function verify(inputs: TargetContinuityInputs, expected: TargetContinuityExpect
   }
   if (expected.commitQuery !== null && queries.has(expected.commitQuery)) return fail("query_reuse", "post_restore"); // K53
 
-  const initial: { check: "preflight" | "baseline"; result: Failure }[] = [];
-  if (admission.verdict !== "target_preflight_structurally_eligible") initial.push({ check: "preflight", result: admission }); // K54
+  const initial: { check: "preflight" | "baseline"; result: ClosedFailure }[] = [];
+  if (admission.verdict !== "target_preflight_structurally_eligible") initial.push({ check: "preflight", result: failure(admission) }); // K54
   else if (admission.preflight !== expected.preflightDigest) return fail("binding_mismatch"); // K55
   const reconciled = reconcile(inputs.capture, inputs.manifest, inputs.graph, inputs.reconciliation, reconciliation);
-  if (!reconciled.eligible) initial.push({ check: "baseline", result: reconciled.verdict }); // K56
+  if (!reconciled.eligible) initial.push({ check: "baseline", result: failure(reconciled.verdict) }); // K56
   else {
     const derived = deriveBaseline(reconciled);
-    if (derived.verdict.verdict !== "baseline_derived") initial.push({ check: "baseline", result: derived.verdict }); // K57
+    if (derived.verdict.verdict !== "baseline_derived") initial.push({ check: "baseline", result: failure(derived.verdict) }); // K57
     else {
       if (derived.bytes === undefined) return fail("upstream_rejected"); // K58
       if (derived.verdict.baseline !== expected.baselineDigest) return fail("binding_mismatch"); // K59
@@ -329,25 +335,29 @@ function verify(inputs: TargetContinuityInputs, expected: TargetContinuityExpect
   }
   const initialFailure = initial.find(f => f.result.verdict === "reconciliation_stopped") // K112
     ?? initial.find(f => f.result.verdict === "evidence_rejected") ?? initial[0]; // K114
-  if (initialFailure !== undefined) return finish("preflight", initialFailure.check, initialFailure.result.verdict, upstream(initialFailure.result)); // K115
+  if (initialFailure !== undefined) return finish("preflight", initialFailure.check, initialFailure.result.verdict, initialFailure.result.reason); // K115
 
   for (const [index, phase] of record.phases.entries()) {
-    if (phase.phase === "preflight") continue;
     const slot = inputs.observations[index];
+    if (slot === undefined) return fail("observation_missing", phase.phase, "evidence_incomplete"); // K46
+    if (phase.phase === "preflight") continue;
     // The strict prefix, session and transaction checks above already passed.
     const requestedPhase = phases[index] as "pre_put" | "post_put" | "pre_commit" | "post_restore";
     const expectation = { preflight, reconciliation, baselineDigest: expected.baselineDigest, preflightDigest: expected.preflightDigest,
       phase: requestedPhase, session: requestedPhase === "post_restore" ? expected.readSession! : preflight.session,
       transaction: requestedPhase === "post_restore" ? expected.readTransaction : preflight.transaction };
-    const state = requestedPhase !== "post_put" ? verifyTargetState({ ...inputs, state: slot.state! }, { ...expectation, phase: requestedPhase }) : null; // K62
-    const supplement = verifyTargetSupplement({ ...inputs, supplement: slot.supplement! }, expectation);
+    const state = requestedPhase !== "post_put" && slot.state !== null ? verifyTargetState({ ...inputs, state: slot.state }, { ...expectation, phase: requestedPhase }) : null; // K62 K134
+    const supplement = slot.supplement !== null ? verifyTargetSupplement({ ...inputs, supplement: slot.supplement }, expectation) : null; // K133
     // Compare both peers before pending evidence; ties retain state-before-supplement ordering.
-    const failures: { check: "state" | "supplement"; result: Failure }[] = [];
-    if (state !== null && state.verdict !== "target_state_structurally_matched") failures.push({ check: "state", result: state }); // K63
-    if (supplement.verdict !== "target_supplement_structurally_matched") failures.push({ check: "supplement", result: supplement }); // K64
+    const failures: { check: "state" | "supplement" | "continuity"; result: ClosedFailure }[] = [];
+    const absent: ClosedFailure = { verdict: "evidence_incomplete", reason: "observation_missing" };
+    if (state !== null && state.verdict !== "target_state_structurally_matched") failures.push({ check: "state", result: failure(state) }); // K63
+    if (state === null && requestedPhase !== "post_put") failures.push({ check: "continuity", result: absent }); // K49
+    if (supplement !== null && supplement.verdict !== "target_supplement_structurally_matched") failures.push({ check: "supplement", result: failure(supplement) }); // K64
+    if (supplement === null) failures.push({ check: "continuity", result: absent }); // K83
     const chosen = failures.find(f => f.result.verdict === "reconciliation_stopped") // K65
-      ?? failures.find(f => f.result.verdict === "evidence_rejected") ?? failures[0]; // K66
-    if (chosen !== undefined) return finish(phase.phase, chosen.check, chosen.result.verdict, upstream(chosen.result)); // K67
+      ?? failures.find(f => f.result.verdict === "evidence_rejected") ?? failures[0]; // K66 K136
+    if (chosen !== undefined) return finish(phase.phase, chosen.check, chosen.result.verdict, chosen.result.reason); // K67
   }
   return finish(expected.lastPhase, "continuity", "target_continuity_structurally_matched", "numeric_and_operator_corroboration_required");
 }

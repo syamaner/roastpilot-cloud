@@ -220,7 +220,7 @@ for (const [id, field, kind] of [
   if (kind === "missingBytes") slots[i] = { ...slots[i], [field]: null };
   if (kind === "missingDigest") f.record.phases[i][field] = null;
   f.inputs = { ...f.inputs, observations: slots }; envelope(f);
-  check(f, kind.startsWith("missing") ? "observation_missing" : "observation_forbidden", kind.startsWith("missing") ? "evidence_incomplete" : "evidence_rejected");
+  check(f, kind === "missingDigest" ? "observation_slots" : kind === "missingBytes" ? "observation_missing" : "observation_forbidden", kind === "missingBytes" ? "evidence_incomplete" : "evidence_rejected");
 });
 it("K12 checks the specified witness", () => {
   const f = sample("preflight"); f.inputs = { ...f.inputs, continuity: new Uint8Array([0xff]) }; check(f, "schema");
@@ -262,7 +262,7 @@ it("K42 checks the specified witness", () => {
   const f = sample(); f.record.phases[4].commit = null; envelope(f); check(f, "commit_binding_mismatch");
 });
 it("K46 checks the specified witness", () => {
-  const f = sample("pre_put"); f.inputs = { ...f.inputs, observations: f.inputs.observations.slice(0, 1) }; check(f, "observation_missing", "evidence_incomplete");
+  const f = sample("pre_put"); f.inputs = { ...f.inputs, observations: f.inputs.observations.slice(0, 1) }; check(f, "observation_missing", "evidence_incomplete", { responsibility: "isolate_target", keepWritersDisconnected: true });
 });
 it("K51 checks the specified witness", () => {
   const f = sample("pre_put"); f.record.phases[1].state = ref(42); envelope(f); check(f, "observation_digest_mismatch");
@@ -996,4 +996,100 @@ it("K131 checks the specified witness", () => {
     else { Object.assign(control.states[1].observations.counts.value!, { cloud_roasts: "malformed-comparison-value" }); refresh(control); }
     expect(verify(control)).toMatchObject({ reason: "schema", responsibility: "rollback_rows", keepWritersDisconnected: true, stageResidual: true });
   }
+});
+
+
+function omitPeer(f: Sample, index: number, kind: "state" | "supplement") {
+  f.record.phases[index][kind] = null; refresh(f);
+}
+it("K132 checks the specified witness", () => {
+  const sentinel = "PRIVATE_FORGED_UPSTREAM_SUCCESS_NOTE_QUERY_PATH";
+  for (const kind of ["state", "supplement"] as const) {
+    const f = sample("pre_put");
+    const forged = { verdict: "target_continuity_structurally_matched", reason: sentinel };
+    const spy = kind === "state"
+      ? vi.spyOn(stateProducer, "verifyTargetState").mockReturnValue(forged as unknown as ReturnType<typeof stateProducer.verifyTargetState>)
+      : vi.spyOn(supplementProducer, "verifyTargetSupplement").mockReturnValue(forged as unknown as ReturnType<typeof supplementProducer.verifyTargetSupplement>);
+    try {
+      check(f, "upstream_rejected", "evidence_rejected", { check: kind });
+      expect(JSON.stringify(verify(f))).not.toContain(sentinel);
+    } finally { spy.mockRestore(); }
+  }
+});
+it("K133 checks the specified witness", () => {
+  for (const phase of ["pre_put", "pre_commit", "post_restore"] as const) {
+    const f = sample(phase), i = phases.indexOf(phase), count = phase === "pre_put" ? 0 : 1; omitPeer(f, i, "state");
+    f.supplements[i].observations.stage.value!.reported_rows = count + 1; refresh(f);
+    check(f, "stage_count_mismatch", "evidence_rejected", { phase, check: "supplement", responsibility: "isolate_target" });
+    f.supplements[i].observations.stage.value!.reported_rows = count; refresh(f);
+    check(f, "observation_missing", "evidence_incomplete", { phase, check: "continuity", responsibility: "isolate_target" });
+  }
+});
+it("K134 checks the specified witness", () => {
+  for (const phase of ["pre_put", "pre_commit", "post_restore"] as const) {
+    const f = sample(phase), i = phases.indexOf(phase); omitPeer(f, i, "supplement"); stateMismatch(f, i); refresh(f);
+    check(f, "retained_roasts_mismatch", "evidence_rejected", { phase, check: "state", responsibility: "isolate_target" });
+    f.states[i].observations.retained_roasts.value![0].operator_rating = 3; refresh(f);
+    check(f, "observation_missing", "evidence_incomplete", { phase, check: "continuity", responsibility: "isolate_target" });
+  }
+});
+it("supplied peer structural failures beat missing operands in both directions", () => {
+  for (const phase of ["pre_put", "pre_commit", "post_restore"] as const) for (const missing of ["state", "supplement"] as const) for (const defect of ["session", "digest", "query", "schema"] as const) {
+    const f = sample(phase), i = phases.indexOf(phase), peer = missing === "state" ? "supplement" : "state";
+    omitPeer(f, i, missing);
+    if (defect === "session") Object.assign(peer === "state" ? f.states[i] : f.supplements[i], { session: ref(90001) });
+    if (defect === "query") {
+      if (peer === "state") f.states[i].observations.counts.query = f.pre.observations.stage.query;
+      else f.supplements[i].observations.stage.query = f.pre.observations.stage.query;
+    }
+    if (defect === "schema") Object.assign(peer === "state" ? f.states[i] : f.supplements[i], { evidence: "wrong-evidence" });
+    refresh(f);
+    if (defect === "digest") { f.record.phases[i][peer] = ref(90002); envelope(f); }
+    check(f, defect === "session" ? "phase_binding_mismatch" : defect === "digest" ? "observation_digest_mismatch" : defect === "query" ? "query_reuse" : "schema", "evidence_rejected", { responsibility: "isolate_target" });
+  }
+});
+it("every late mandatory operand and both absent remain incomplete with isolation", () => {
+  for (const phase of ["pre_commit", "post_restore"] as const) for (const missing of ["state", "supplement", "both"] as const) {
+    const f = sample(phase), i = phases.indexOf(phase);
+    if (missing !== "supplement") f.record.phases[i].state = null;
+    if (missing !== "state") f.record.phases[i].supplement = null;
+    refresh(f);
+    check(f, "observation_missing", "evidence_incomplete", { phase, responsibility: "isolate_target", keepWritersDisconnected: true });
+  }
+  const postPut = sample("post_put"); omitPeer(postPut, 2, "supplement");
+  check(postPut, "observation_missing", "evidence_incomplete", { phase: "post_put", responsibility: "isolate_target", keepWritersDisconnected: true });
+  const f = sample("pre_put"); f.record.phases[1].state = f.record.phases[1].supplement = null; refresh(f);
+  check(f, "observation_missing", "evidence_incomplete", { responsibility: "isolate_target", keepWritersDisconnected: true });
+});
+it("forbidden post_put state and premature pre_commit commit remain rejected", () => {
+  const f = sample("post_put"), slots = [...f.inputs.observations];
+  slots[2] = { ...slots[2], state: canonical(f.states[2]) }; f.inputs = { ...f.inputs, observations: slots };
+  f.record.phases[2].state = hash(slots[2].state!); envelope(f);
+  check(f, "observation_forbidden", "evidence_rejected", { phase: "post_put" });
+  const g = sample("pre_commit"); g.record.phases[3].commit = { query: ref(90003), session: ref(905), transaction: ref(906) }; envelope(g);
+  check(g, "commit_binding_mismatch", "evidence_rejected", { phase: "pre_commit", responsibility: "isolate_target" });
+});
+it("K135 checks the specified witness", () => {
+  for (const phase of [undefined, "unknown", "preflight"] as const) for (const kind of ["state", "supplement"] as const) {
+    const f = sample("pre_put"), record = kind === "state" ? f.states[1] : f.supplements[1];
+    if (phase === undefined) Reflect.deleteProperty(record, "phase"); else Object.assign(record, { phase });
+    refresh(f);
+    check(f, phase === "preflight" ? "phase_binding_mismatch" : "schema", "evidence_rejected", { responsibility: "isolate_target", keepWritersDisconnected: true });
+  }
+});
+
+it("K136 checks the specified witness", () => {
+  const f = sample("pre_put"); omitPeer(f, 1, "supplement");
+  f.states[1].observations.counts.status = "failed"; f.states[1].observations.counts.value = null; refresh(f);
+  check(f, "observation_incomplete", "evidence_incomplete", { check: "state", responsibility: "isolate_target" });
+  const g = sample("pre_put"); omitPeer(g, 1, "state"); supplementPending(g); refresh(g);
+  check(g, "observation_missing", "evidence_incomplete", { check: "continuity", responsibility: "isolate_target" });
+});
+it("K137 checks the specified witness", () => {
+  const f = sample("pre_put"), sentinel = "PRIVATE_UNKNOWN_VERDICT_SENTINEL";
+  const spy = vi.spyOn(supplementProducer, "verifyTargetSupplement").mockReturnValue({ verdict: sentinel, reason: sentinel } as unknown as ReturnType<typeof supplementProducer.verifyTargetSupplement>);
+  try {
+    check(f, "upstream_rejected", "evidence_rejected", { check: "supplement" });
+    expect(JSON.stringify(verify(f))).not.toContain(sentinel);
+  } finally { spy.mockRestore(); }
 });
