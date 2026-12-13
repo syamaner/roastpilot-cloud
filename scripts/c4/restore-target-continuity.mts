@@ -182,17 +182,20 @@ function verify(inputs: TargetContinuityInputs, expected: TargetContinuityExpect
   // Ask the original validators about malformed operands even when an earlier checkpoint wins.
   // Missing/unknown stage structure is handled by the independent stage guards below.
   const unresolvedObservation = inputs.observations.some((slot, i) => {
-    const phase = chain?.phases[i];
-    if (phase === undefined || phase.phase === "preflight") return false;
-    const expectation = { preflight: expected.preflight, reconciliation: expected.reconciliation, baselineDigest: expected.baselineDigest, preflightDigest: expected.preflightDigest, phase: phase.phase, session: phase.session, transaction: phase.transaction };
+    const phase = phases[i]; // K123
+    if (phase === undefined) return slot.state !== null || slot.supplement !== null;
+    if (phase === "preflight") return false;
+    const session = phase === "post_restore" ? expected.readSession : expected.preflight.session; // K122
+    if (session === null) return true;
+    const expectation = { preflight: expected.preflight, reconciliation: expected.reconciliation, baselineDigest: expected.baselineDigest, preflightDigest: expected.preflightDigest, phase, session, transaction: phase === "post_restore" ? expected.readTransaction : expected.preflight.transaction }; // K124
     return (["state", "supplement"] as const).some(kind => {
       const bytes = slot[kind];
-      if (bytes === null || (kind === "state" && phase.phase === "post_put")) return false;
+      if (bytes === null || (kind === "state" && phase === "post_put")) return false;
       if (kind === "supplement" && !z.object({ observations: z.object({ stage: z.object({ value: z.object({ reported_rows: integer, entries: z.array(z.unknown()) }) }) }) }).safeParse(decode(bytes)).success) return false;
-      const result = kind === "state" ? verifyTargetState({ ...inputs, state: bytes }, { ...expectation, phase: phase.phase as "pre_put" | "pre_commit" | "post_restore" }) : verifyTargetSupplement({ ...inputs, supplement: bytes }, expectation);
+      const result = kind === "state" ? verifyTargetState({ ...inputs, state: bytes }, { ...expectation, phase: phase as "pre_put" | "pre_commit" | "post_restore" }) : verifyTargetSupplement({ ...inputs, supplement: bytes }, expectation);
       if (result.verdict === "target_state_structurally_matched" || result.verdict === "target_supplement_structurally_matched") return false;
       // A concrete value mismatch is inspectable; unavailable upstream evidence cannot clear an operand.
-      return !["phase_binding_mismatch", "retained_roasts_mismatch", "tombstones_mismatch", "revisions_mismatch", "counts_mismatch", "stage_count_mismatch", "stage_facts_mismatch", "quality_nonzero", "orphans_nonzero", "stale_ip_hashes_nonzero", "coordination_below_floor", "profile_nonzero", "profile_mismatch", "presence_mismatch"].includes(result.reason);
+      return !["phase_binding_mismatch", "retained_roasts_mismatch", "tombstones_mismatch", "revisions_mismatch", "counts_mismatch", "stage_count_mismatch", "stage_facts_mismatch", "quality_nonzero", "orphans_nonzero", "stale_ip_hashes_nonzero", "coordination_below_floor", "profile_nonzero", "profile_mismatch", "presence_mismatch"].includes(result.reason); // K121
     });
   });
   const phaseExposure = inputs.observations.some((slot, i) => [slot.state, slot.supplement].some(bytes => {
@@ -235,6 +238,8 @@ function verify(inputs: TargetContinuityInputs, expected: TargetContinuityExpect
   if (record.reconciliation !== reconciliation.reconciliation) return fail("binding_mismatch"); // K23
   if (record.baseline !== expected.baselineDigest) return fail("binding_mismatch"); // K24
   if (record.preflight !== expected.preflightDigest) return fail("binding_mismatch"); // K25
+  if (sha256Hex(inputs.preflight) !== expected.preflightDigest) return fail("binding_mismatch"); // K119
+  if (sha256Hex(inputs.baseline) !== expected.baselineDigest) return fail("binding_mismatch"); // K120
   const length = phases.indexOf(expected.lastPhase) + 1;
   if (record.phases.length !== length) return fail("phase_order"); // K26
   if (inputs.observations.length > length) return fail("observation_slots"); // K27
@@ -317,9 +322,12 @@ function verify(inputs: TargetContinuityInputs, expected: TargetContinuityExpect
   for (const [index, phase] of record.phases.entries()) {
     if (phase.phase === "preflight") continue;
     const slot = inputs.observations[index];
+    // The strict prefix, session and transaction checks above already passed.
+    const requestedPhase = phases[index] as "pre_put" | "post_put" | "pre_commit" | "post_restore";
     const expectation = { preflight, reconciliation, baselineDigest: expected.baselineDigest, preflightDigest: expected.preflightDigest,
-      phase: phase.phase, session: phase.session, transaction: phase.transaction };
-    const state = phase.phase !== "post_put" ? verifyTargetState({ ...inputs, state: slot.state! }, { ...expectation, phase: phase.phase }) : null; // K62
+      phase: requestedPhase, session: requestedPhase === "post_restore" ? expected.readSession! : preflight.session,
+      transaction: requestedPhase === "post_restore" ? expected.readTransaction : preflight.transaction };
+    const state = requestedPhase !== "post_put" ? verifyTargetState({ ...inputs, state: slot.state! }, { ...expectation, phase: requestedPhase }) : null; // K62
     const supplement = verifyTargetSupplement({ ...inputs, supplement: slot.supplement! }, expectation);
     // Compare both peers before pending evidence; ties retain state-before-supplement ordering.
     const failures: { check: "state" | "supplement"; result: Failure }[] = [];
