@@ -434,7 +434,7 @@ it("K79 checks the specified witness", () => {
 it("K80 checks the specified witness", () => {
   const f = sample("preflight"); f.inputs = { ...f.inputs, observations: [{ state: encode({ phase: "pre_put" }), supplement: null }] };
   f.record.phases[0].state = hash(f.inputs.observations[0].state!); envelope(f);
-  expect(verify(f)).toMatchObject({ responsibility: "rollback_rows", reason: "observation_forbidden" });
+  expect(verify(f)).toMatchObject({ responsibility: "isolate_target", reason: "observation_forbidden" });
 });
 for (const [id, field] of [["K86", "readSession"], ["K87", "readTransaction"]] as const) it(id + " checks the specified witness", () => {
   const f = sample("preflight"); f.expectation = { ...f.expectation, [field]: ref(42) };
@@ -487,7 +487,7 @@ it("raw packet content, identity, private notes, counts and refs never escape th
   const result = verify(f), text = JSON.stringify(result);
   check(f, "retained_roasts_mismatch");
   for (const prohibited of [secret, f.record.attempt, f.record.target_db, f.expectation.baselineDigest, f.expectation.commitQuery!, "synthetic-key-A"]) if (prohibited) expect(text).not.toContain(prohibited);
-  expect(Object.keys(result)).toEqual(["phase", "check", "outcome", "reason", "responsibility", "stageResidual", "outstanding"]);
+  expect(Object.keys(result)).toEqual(["phase", "check", "outcome", "reason", "responsibility", "stageResidual", "keepWritersDisconnected", "outstanding"]);
 });
 it("K65 checks the specified witness", () => {
   const f = sample("pre_put"); f.supplements[1].observations.stage.value!.reported_rows = 1; refresh(f);
@@ -732,7 +732,7 @@ it("K117 checks the specified witness", () => {
   for (const key of ["session", "transaction"] as const) {
     const f = sample("pre_put"); matched(f);
     f.record.phases[1][key] = ref(42); f.states[1][key] = ref(42); f.supplements[1][key] = ref(42); refresh(f);
-    expect(verify(f)).toMatchObject({ reason: key === "session" ? "session_mismatch" : "transaction_mismatch", stageResidual: true, responsibility: "rollback_rows" });
+    expect(verify(f)).toMatchObject({ reason: key === "session" ? "session_mismatch" : "transaction_mismatch", stageResidual: true, responsibility: "isolate_target" });
   }
 });
 it("K118 checks the specified witness", () => {
@@ -896,5 +896,104 @@ it("unexpected observation ordinal remains conservative with empty or either pop
     if (channel !== null) extra[channel] = channel === "state" ? canonical(f.states[1]) : producer.baselineBytes(f.supplements[1]);
     f.inputs = { ...f.inputs, observations: [...f.inputs.observations, extra] };
     expect(verify(f)).toMatchObject({ reason: "observation_slots", outcome: "evidence_rejected", responsibility: "isolate_target", stageResidual: true });
+  }
+});
+
+
+it("K125 checks the specified witness", () => {
+  const rejected = sample("pre_put"); stateMismatch(rejected); refresh(rejected);
+  const incomplete = sample("pre_put"); supplementPending(incomplete); refresh(incomplete);
+  const stopped = sample("pre_put"); stoppedSource(stopped);
+  for (const f of [rejected, incomplete, stopped, sample()]) expect(verify(f).keepWritersDisconnected).toBe(true);
+});
+it("K126 checks the specified witness", () => {
+  const f = sample("pre_put");
+  const spy = vi.spyOn(stateProducer, "verifyTargetState").mockImplementation(() => { throw Error("PRIVATE_DUTY_THROW_SENTINEL"); });
+  try { expect(verify(f).keepWritersDisconnected).toBe(true); } finally { spy.mockRestore(); }
+});
+it("K127 checks the specified witness", () => {
+  for (const phase of ["pre_put", "pre_commit"] as const) for (const field of ["session", "transaction"] as const) for (const value of [null, ref(89006)]) {
+    const f = sample(phase); Object.assign(f.expectation.preflight, { [field]: value });
+    expect(verify(f)).toMatchObject({ responsibility: "isolate_target", keepWritersDisconnected: true });
+  }
+});
+it("K128 checks the specified witness", () => {
+  for (const phase of ["pre_put", "pre_commit"] as const) for (const field of ["session", "transaction"] as const) for (const value of [null, ref(89001), undefined]) {
+    const f = sample(phase); if (value === undefined) Reflect.deleteProperty(f.pre, field); else Object.assign(f.pre, { [field]: value }); replacePreflight(f);
+    expect(verify(f)).toMatchObject({ reason: value === null || value === undefined ? "schema" : "binding_mismatch", responsibility: "isolate_target", keepWritersDisconnected: true });
+    stoppedSource(f);
+    expect(verify(f)).toMatchObject({ reason: "source_discontinuity", responsibility: "isolate_target", keepWritersDisconnected: true });
+  }
+});
+it("K129 checks the specified witness", () => {
+  for (const phase of ["pre_put", "pre_commit"] as const) for (const field of ["transaction", "session"] as const) for (const value of [null, ref(89002), undefined]) {
+    const f = sample(phase), i = phases.indexOf(phase);
+    if (value === undefined) Reflect.deleteProperty(f.record.phases[i], field); else Object.assign(f.record.phases[i], { [field]: value }); envelope(f);
+    const reason = value === undefined || (field === "session" && value === null) ? "schema" : field === "session" ? "session_mismatch" : "transaction_mismatch";
+    expect(verify(f)).toMatchObject({ reason, responsibility: "isolate_target", keepWritersDisconnected: true });
+  }
+});
+it("K130 checks the specified witness", () => {
+  for (const phase of ["pre_put", "pre_commit"] as const) for (const kind of ["state", "supplement"] as const) for (const field of ["session", "transaction"] as const) for (const value of [null, ref(89003), undefined]) {
+    const f = sample(phase), i = phases.indexOf(phase), record = kind === "state" ? f.states[i] : f.supplements[i];
+    if (value === undefined) Reflect.deleteProperty(record, field); else Object.assign(record, { [field]: value });
+    refresh(f);
+    expect(verify(f)).toMatchObject({ outcome: "evidence_rejected", responsibility: "isolate_target", keepWritersDisconnected: true });
+  }
+});
+it("known open write identity retains rollback for comparison-only defects through pre_commit", () => {
+  for (const phase of ["pre_put", "pre_commit"] as const) for (const kind of ["state", "supplement"] as const) for (const mode of ["mismatch", "malformed", "missing"] as const) {
+    const f = sample(phase), i = phases.indexOf(phase);
+    if (kind === "state") {
+      if (mode === "missing") { f.states[i].observations.counts.status = "unobserved"; f.states[i].observations.counts.value = null; }
+      else if (mode === "malformed") Object.assign(f.states[i].observations.counts.value!, { cloud_roasts: "malformed-comparison-value" });
+      else stateMismatch(f, i);
+    } else if (mode === "missing") supplementPending(f, i);
+    else Object.assign(f.supplements[i].observations.stage.value!, { reported_rows: mode === "malformed" ? "malformed-comparison-value" : 2 });
+    refresh(f);
+    expect(verify(f)).toMatchObject({ outcome: mode === "missing" ? "evidence_incomplete" : "evidence_rejected", responsibility: "rollback_rows", keepWritersDisconnected: true });
+    if (mode === "malformed") expect(verify(f).stageResidual).toBe(true);
+    Object.assign(f.pre, { transaction: null }); replacePreflight(f);
+    expect(verify(f)).toMatchObject({ outcome: "evidence_rejected", responsibility: "isolate_target", keepWritersDisconnected: true, stageResidual: true });
+  }
+});
+it("distinct post_restore reads stay separate from write-identity corroboration", () => {
+  for (const transaction of [null, ref(89004)]) {
+    const f = sample("post_restore", transaction); matched(f);
+    expect(verify(f)).toMatchObject({ responsibility: "keep_writers_disconnected", keepWritersDisconnected: true });
+    Object.assign(f.pre, { session: null }); replacePreflight(f);
+    expect(verify(f)).toMatchObject({ responsibility: "isolate_target", keepWritersDisconnected: true });
+  }
+});
+
+
+function bindPreflightBytes(f: Sample, bytes: Uint8Array) {
+  f.inputs = { ...f.inputs, preflight: bytes };
+  f.expectation = { ...f.expectation, preflightDigest: hash(bytes) }; f.record.preflight = f.expectation.preflightDigest;
+  for (const r of [...f.states, ...f.supplements]) r.preflight = f.expectation.preflightDigest;
+  refresh(f);
+}
+it("K131 checks the specified witness", () => {
+  for (const phase of ["pre_put", "pre_commit"] as const) for (const field of ["session", "transaction"] as const) for (const malformed of [false, true]) {
+    const f = sample(phase), correct = field === "session" ? ref(905) : ref(906);
+    if (malformed) { Object.assign(f.pre.observations.table_counts.value!, { cloud_roasts: "malformed-comparison-value" }); replacePreflight(f); }
+    const before = new TextDecoder().decode(f.inputs.preflight), needle = '"' + field + '":"' + correct + '"';
+    const duplicate = before.replace(needle, '"' + field + '":"' + ref(89007) + '",' + needle); expect(duplicate).not.toBe(before);
+    bindPreflightBytes(f, new TextEncoder().encode(duplicate));
+    expect(verify(f)).toMatchObject({ reason: malformed ? "schema" : "not_canonical", responsibility: "isolate_target", keepWritersDisconnected: true, stageResidual: true });
+    stoppedSource(f);
+    expect(verify(f)).toMatchObject({ reason: "source_discontinuity", responsibility: "isolate_target", keepWritersDisconnected: true, stageResidual: true });
+  }
+  for (const phase of ["pre_put", "pre_commit"] as const) {
+    const f = sample(phase), record = JSON.parse(new TextDecoder().decode(f.inputs.preflight)) as Record<string, unknown>;
+    const { evidence, version, ...rest } = record;
+    bindPreflightBytes(f, encode({ version, evidence, ...rest }));
+    expect(verify(f)).toMatchObject({ reason: "not_canonical", responsibility: "isolate_target", keepWritersDisconnected: true, stageResidual: true });
+  }
+  for (const kind of ["preflight", "state"] as const) {
+    const control = sample("pre_put");
+    if (kind === "preflight") { Object.assign(control.pre.observations.table_counts.value!, { cloud_roasts: "malformed-comparison-value" }); replacePreflight(control); }
+    else { Object.assign(control.states[1].observations.counts.value!, { cloud_roasts: "malformed-comparison-value" }); refresh(control); }
+    expect(verify(control)).toMatchObject({ reason: "schema", responsibility: "rollback_rows", keepWritersDisconnected: true, stageResidual: true });
   }
 });
