@@ -926,6 +926,9 @@ it("K128 checks the specified witness", () => {
   }
 });
 it("K129 checks the specified witness", () => {
+  const aligned = sample("pre_put");
+  aligned.record.phases[1].transaction = aligned.states[1].transaction = aligned.supplements[1].transaction = ref(89002); refresh(aligned);
+  check(aligned, "transaction_mismatch", "evidence_rejected", { responsibility: "isolate_target", keepWritersDisconnected: true });
   for (const phase of ["pre_put", "pre_commit"] as const) for (const field of ["transaction", "session"] as const) for (const value of [null, ref(89002), undefined]) {
     const f = sample(phase), i = phases.indexOf(phase);
     if (value === undefined) Reflect.deleteProperty(f.record.phases[i], field); else Object.assign(f.record.phases[i], { [field]: value }); envelope(f);

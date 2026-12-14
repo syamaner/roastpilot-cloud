@@ -182,22 +182,22 @@ function verify(inputs: TargetContinuityInputs, expected: TargetContinuityExpect
   const canonicalBaseline = baselineBytes(decode(inputs.baseline));
   const baselineUnverified = canonicalBaseline.length !== inputs.baseline.length || !canonicalBaseline.every((byte, index) => inputs.baseline[index] === byte) || (baselineProof !== undefined && (baselineProof.verdict.verdict !== "baseline_derived" || baselineProof.bytes === undefined || baselineProof.verdict.baseline !== expected.baselineDigest || baselineProof.bytes.length !== inputs.baseline.length || !baselineProof.bytes.every((byte, index) => inputs.baseline[index] === byte))); // K150
   const sourceDispute = independentConflict || sourceBindingConflict || sourceUnverified || baselineUnverified; // K116
-  const preflightScope = z.object({ attempt: ref, target_db: text, observations: z.object({ context: z.object({ query: ref, status: z.literal("observed"), value: z.object({ database: text, schema: text, owner_role: text }) }) }) }).safeParse(decode(inputs.preflight));
-  const preflightScopeConflict = !preflightScope.success || preflightScope.data.attempt !== expected.preflight.attempt || preflightScope.data.target_db !== expected.preflight.target_db || preflightScope.data.observations.context.value.database !== expected.preflight.target_db || (admission.verdict === "evidence_rejected" && ["binding_mismatch", "wrong_context"].includes(admission.reason)); // K147
-  // Final-prefix absence is already covered by the independent post-commit claim.
-  const requiredPrefixMissing = expected.lastPhase !== "post_restore" && chain !== undefined && chain.phases.length < phases.indexOf(expected.lastPhase) + 1; // K151
   const identity = z.object({ session: ref, transaction: ref });
   const writeExpected = identity.safeParse(expected.preflight);
   const sameWrite = (value: unknown): boolean => {
     const observed = identity.safeParse(value);
     return observed.success && writeExpected.success && observed.data.session === writeExpected.data.session && observed.data.transaction === writeExpected.data.transaction;
   };
+  const preflightScope = z.object({ attempt: ref, target_db: text, observations: z.object({ context: z.object({ query: ref, status: z.literal("observed"), value: z.object({ database: text, schema: text, owner_role: text }) }) }) }).safeParse(decode(inputs.preflight));
+  const preflightScopeConflict = !preflightScope.success || preflightScope.data.attempt !== expected.preflight.attempt || preflightScope.data.target_db !== expected.preflight.target_db || preflightScope.data.observations.context.value.database !== expected.preflight.target_db || (writeExpected.success && sameWrite(decode(inputs.preflight)) && admission.verdict === "evidence_rejected" && ["binding_mismatch", "wrong_context"].includes(admission.reason)); // K147
+  // Final-prefix absence is already covered by the independent post-commit claim.
+  const requiredPrefixMissing = expected.lastPhase !== "post_restore" && chain !== undefined && chain.phases.length < phases.indexOf(expected.lastPhase) + 1; // K151
   const invalidWriteIdentity = !writeExpected.success; // K127
   const preflightWriteConflict = writeExpected.success && !sameWrite(decode(inputs.preflight)); // K128
   const preflightCanonical = stateBytes(decode(inputs.preflight));
   const preflightIdentityAmbiguous = preflightCanonical.length !== inputs.preflight.length || !preflightCanonical.every((byte, index) => inputs.preflight[index] === byte) || (admission.verdict === "evidence_rejected" && admission.reason === "not_canonical"); // K131
   const envelopeWriteConflict = writeExpected.success && chain?.phases.some((p, index) => index < 4 && !sameWrite(p)); // K129
-  const observationWriteConflict = writeExpected.success && inputs.observations.some((slot, index) => index < 4 && [slot.state, slot.supplement].some(bytes => bytes !== null && !sameWrite(decode(bytes)))); // K130
+  const observationWriteConflict = writeExpected.success && inputs.observations.some((slot, index) => index < 4 && sameWrite(chain?.phases[index]) && [slot.state, slot.supplement].some(bytes => bytes !== null && !sameWrite(decode(bytes)))); // K130
   const writeIdentityConflict = invalidWriteIdentity || preflightWriteConflict || envelopeWriteConflict || observationWriteConflict; // K117
   const integrityConflict = writeIdentityConflict || sourceDispute || sha256Hex(inputs.continuity) !== expected.continuityDigest || sha256Hex(inputs.preflight) !== expected.preflightDigest ||
     (chain !== undefined && [[chain.attempt, expected.preflight.attempt], [chain.target_db, expected.preflight.target_db], [chain.reconciliation, expected.reconciliation.reconciliation], [chain.baseline, expected.baselineDigest], [chain.preflight, expected.preflightDigest]].some(([actual, binding]) => actual !== binding)) ||
@@ -206,7 +206,7 @@ function verify(inputs: TargetContinuityInputs, expected: TargetContinuityExpect
       if (bytes === null || phase === undefined) return false;
       const raw = z.record(z.string(), z.unknown()).safeParse(decode(bytes));
       return sha256Hex(bytes) !== phase[kind] || !raw.success ||
-        [[raw.data.attempt, chain!.attempt], [raw.data.target_db, chain!.target_db], [raw.data.baseline, chain!.baseline], [raw.data.preflight, chain!.preflight], [raw.data.session, phase.session], [raw.data.transaction, phase.transaction]].some(([actual, binding]) => actual !== binding);
+        [[raw.data.attempt, chain!.attempt], [raw.data.target_db, chain!.target_db], [raw.data.baseline, chain!.baseline], [raw.data.preflight, chain!.preflight], ...(i >= 4 ? [[raw.data.session, phase.session], [raw.data.transaction, phase.transaction]] : [])].some(([actual, binding]) => actual !== binding);
     }));
   // Ask the original validators about malformed operands even when an earlier checkpoint wins.
   // Missing/unknown stage structure is handled by the independent stage guards below.
