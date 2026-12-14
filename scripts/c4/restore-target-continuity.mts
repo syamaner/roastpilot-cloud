@@ -102,6 +102,11 @@ const upstreamReasons = [
 const reasonSchema = z.enum(upstreamReasons);
 type LocalReason = "schema" | "not_canonical" | "continuity_digest_mismatch" | "independent_binding_mismatch" | "binding_mismatch" | "phase_order" | "observation_slots" | "observation_missing" | "observation_forbidden" | "observation_digest_mismatch" | "session_mismatch" | "transaction_mismatch" | "commit_status_mismatch" | "execution_extent_mismatch" | "commit_binding_mismatch" | "read_binding_mismatch" | "query_reuse" | "upstream_rejected" | "upstream_incomplete" | "upstream_stopped" | "numeric_and_operator_corroboration_required";
 type Reason = LocalReason | typeof upstreamReasons[number];
+// A new inherited reason must be added to the closed redacted channel.
+type InheritedFailure = Extract<ReturnType<typeof verifyTargetPreflight> | ReturnType<typeof verifyTargetState> | ReturnType<typeof verifyTargetSupplement>, { reason: string }>;
+type LiteralReasons<T> = T extends { reason: infer R extends string } ? string extends R ? never : R : never;
+const inheritedReasonParity: Exclude<LiteralReasons<InheritedFailure>, typeof upstreamReasons[number]> extends never ? true : never = true;
+void inheritedReasonParity;
 type Outcome = "evidence_rejected" | "evidence_incomplete" | "reconciliation_stopped" | "target_continuity_structurally_matched";
 type Check = "continuity" | "preflight" | "baseline" | "state" | "supplement";
 type Responsibility = "stop_before_copy" | "rollback_rows" | "isolate_target" | "keep_writers_disconnected";
@@ -151,11 +156,11 @@ function verify(inputs: TargetContinuityInputs, expected: TargetContinuityExpect
   const canonicalMatch = canonical.length === inputs.continuity.length && canonical.every((byte, index) => inputs.continuity[index] === byte);
   const rawPhases = inputs.observations.flatMap(slot => [slot.state, slot.supplement]).filter(bytes => bytes !== null).map(bytes =>
     z.object({ phase: z.enum(["pre_put", "post_put", "pre_commit", "post_restore"]) }).safeParse(decode(bytes)));
-  const slotMismatch = chain !== undefined && (inputs.observations.length !== chain.phases.length || chain.phases.some((p, i) => {
+  const slotMismatch = chain !== undefined && (inputs.observations.length !== chain.phases.length || chain.phases.some((p, i) => { // K193
     const slot = inputs.observations[i];
     return slot === undefined || ["state", "supplement"].some(kind => {
       const key = kind as "state" | "supplement";
-      return (slot[key] === null) !== (p[key] === null) || (key === "supplement" && i > 0 && slot[key] === null) || (key === "state" && [1, 3, 4].includes(i) && slot[key] === null); // K89 K90
+      return (slot[key] === null) !== (p[key] === null) || (key === "supplement" && i > 0 && slot[key] === null) || (key === "state" && [1, 3, 4].includes(i) && slot[key] === null); // K89 K90 K157 K170 K194
     });
   }));
   const observationBytes = inputs.observations.flatMap(slot => (["state", "supplement"] as const).flatMap(kind => slot[kind] === null ? [] : [{ kind, bytes: slot[kind] }]));
@@ -168,20 +173,18 @@ function verify(inputs: TargetContinuityInputs, expected: TargetContinuityExpect
   const uncertain = !parsed.success || !bindings.success || !canonicalMatch || slotMismatch || rawPhases.some(p => !p.success) || operandNoncanonical; // K91 K69 K70 K71 K72 K135
   const committed = uncertain || expected.commitStatus !== "not_attempted" || // K94
     expected.commitQuery !== null || // K73
-    expected.readSession !== null || expected.readTransaction !== null || expected.lastPhase === "post_restore" || // K86 K87 K88
-    chain?.phases.some(p => p.commit !== null || p.phase === "post_restore" || p.read_only) || // K03 K95 K138
-    rawPhases.some(p => p.success && p.data.phase === "post_restore"); // K74
+    expected.readSession !== null || expected.readTransaction !== null || // K86 K87
+    chain?.phases.some(p => p.commit !== null || p.read_only); // K03 K138
   const preStage = z.object({ observations: z.object({ stage: z.object({ status: z.literal("observed"), value: integer }) }) }).safeParse(decode(inputs.preflight));
   const admission = verifyTargetPreflight(inputs.preflight, expected.preflight);
   const preflightAmbiguous = admission.verdict === "evidence_rejected" && ["schema", "not_canonical", "binding_mismatch", "observation_binding", "observation_contradiction", "wrong_context"].includes(admission.reason); // K108 K139 K140 K141 K142 K143 K144
   const independentConflict = [[expected.preflight.source_db, expected.reconciliation.sourceDb], [expected.preflight.capture, expected.reconciliation.capture], [expected.preflight.manifest, expected.reconciliation.manifest], [expected.preflight.attempt, expected.reconciliation.attempt]].some(([a, b]) => a !== b);
-  const sourceBindingConflict = [[sha256Hex(inputs.capture), expected.reconciliation.capture], [sha256Hex(inputs.manifest), expected.reconciliation.manifest], [sha256Hex(inputs.graph), expected.reconciliation.graph], [sha256Hex(inputs.reconciliation), expected.reconciliation.reconciliation], [sha256Hex(inputs.baseline), expected.baselineDigest]].some(([actual, binding]) => actual !== binding); // K148
   const reconciled = reconcile(inputs.capture, inputs.manifest, inputs.graph, inputs.reconciliation, expected.reconciliation);
   const baselineProof = reconciled.eligible ? deriveBaseline(reconciled) : undefined;
   const sourceUnverified = !reconciled.eligible && !(reconciled.verdict.verdict === "reconciliation_stopped" || (reconciled.verdict.verdict === "evidence_incomplete" && reconciled.verdict.reason === "source_unobserved")); // K149
   const canonicalBaseline = baselineBytes(decode(inputs.baseline));
-  const baselineUnverified = canonicalBaseline.length !== inputs.baseline.length || !canonicalBaseline.every((byte, index) => inputs.baseline[index] === byte) || (baselineProof !== undefined && (baselineProof.verdict.verdict !== "baseline_derived" || baselineProof.bytes === undefined || baselineProof.verdict.baseline !== expected.baselineDigest || baselineProof.bytes.length !== inputs.baseline.length || !baselineProof.bytes.every((byte, index) => inputs.baseline[index] === byte))); // K150
-  const sourceDispute = independentConflict || sourceBindingConflict || sourceUnverified || baselineUnverified; // K116
+  const baselineUnverified = sha256Hex(inputs.baseline) !== expected.baselineDigest || canonicalBaseline.length !== inputs.baseline.length || !canonicalBaseline.every((byte, index) => inputs.baseline[index] === byte) || (baselineProof !== undefined && (baselineProof.verdict.verdict !== "baseline_derived" || baselineProof.bytes === undefined || baselineProof.verdict.baseline !== expected.baselineDigest || baselineProof.bytes.length !== inputs.baseline.length || !baselineProof.bytes.every((byte, index) => inputs.baseline[index] === byte))); // K150 K200
+  const sourceDispute = independentConflict || sourceUnverified || baselineUnverified; // K116
   const identity = z.object({ session: ref, transaction: ref });
   const writeExpected = identity.safeParse(expected.preflight);
   const sameWrite = (value: unknown): boolean => {
@@ -199,34 +202,36 @@ function verify(inputs: TargetContinuityInputs, expected: TargetContinuityExpect
   const envelopeWriteConflict = writeExpected.success && chain?.phases.some((p, index) => index < 4 && !sameWrite(p)); // K129
   const observationWriteConflict = writeExpected.success && inputs.observations.some((slot, index) => index < 4 && sameWrite(chain?.phases[index]) && [slot.state, slot.supplement].some(bytes => bytes !== null && !sameWrite(decode(bytes)))); // K130
   const writeIdentityConflict = invalidWriteIdentity || preflightWriteConflict || envelopeWriteConflict || observationWriteConflict; // K117
-  const integrityConflict = writeIdentityConflict || sourceDispute || sha256Hex(inputs.continuity) !== expected.continuityDigest || sha256Hex(inputs.preflight) !== expected.preflightDigest ||
-    (chain !== undefined && [[chain.attempt, expected.preflight.attempt], [chain.target_db, expected.preflight.target_db], [chain.reconciliation, expected.reconciliation.reconciliation], [chain.baseline, expected.baselineDigest], [chain.preflight, expected.preflightDigest]].some(([actual, binding]) => actual !== binding)) ||
+  const integrityConflict = writeIdentityConflict || sourceDispute || sha256Hex(inputs.continuity) !== expected.continuityDigest || sha256Hex(inputs.preflight) !== expected.preflightDigest || // K186 K187
+    (chain !== undefined && [[chain.attempt, expected.preflight.attempt], [chain.target_db, expected.preflight.target_db], [chain.reconciliation, expected.reconciliation.reconciliation], [chain.baseline, expected.baselineDigest], [chain.preflight, expected.preflightDigest]].some(([actual, binding]) => actual !== binding)) || // K188 K189 K190 K191 K192
     inputs.observations.some((slot, i) => (["state", "supplement"] as const).some(kind => {
       const bytes = slot[kind], phase = chain?.phases[i];
       if (bytes === null || phase === undefined) return false;
       const raw = z.record(z.string(), z.unknown()).safeParse(decode(bytes));
-      return sha256Hex(bytes) !== phase[kind] || !raw.success ||
-        [[raw.data.attempt, chain!.attempt], [raw.data.target_db, chain!.target_db], [raw.data.baseline, chain!.baseline], [raw.data.preflight, chain!.preflight], ...(i >= 4 ? [[raw.data.session, phase.session], [raw.data.transaction, phase.transaction]] : [])].some(([actual, binding]) => actual !== binding);
+      return sha256Hex(bytes) !== phase[kind] || !raw.success || // K195
+        [[raw.data.attempt, chain!.attempt], [raw.data.target_db, chain!.target_db], [raw.data.baseline, chain!.baseline], [raw.data.preflight, chain!.preflight]].some(([actual, binding]) => actual !== binding); // K196 K197 K198 K199
     }));
   // Ask the original validators about malformed operands even when an earlier checkpoint wins.
   // Missing/unknown stage structure is handled by the independent stage guards below.
-  const unresolvedObservation = inputs.observations.some((slot, i) => {
+  let noncanonicalObservation = false;
+  const unresolvedObservation = inputs.observations.map((slot, i) => {
     const phase = phases[i]; // K123
     if (phase === undefined) return slot.state !== null || slot.supplement !== null;
     if (phase === "preflight") return false;
     const session = phase === "post_restore" ? expected.readSession : expected.preflight.session; // K122
     if (session === null) return true;
     const expectation = { preflight: expected.preflight, reconciliation: expected.reconciliation, baselineDigest: expected.baselineDigest, preflightDigest: expected.preflightDigest, phase, session, transaction: phase === "post_restore" ? expected.readTransaction : expected.preflight.transaction }; // K124
-    return (["state", "supplement"] as const).some(kind => {
+    return (["state", "supplement"] as const).map(kind => {
       const bytes = slot[kind];
       if (bytes === null || (kind === "state" && phase === "post_put")) return false;
       if (kind === "supplement" && !z.object({ observations: z.object({ stage: z.object({ value: z.object({ reported_rows: integer, entries: z.array(z.unknown()) }) }) }) }).safeParse(decode(bytes)).success) return false;
       const result = kind === "state" ? verifyTargetState({ ...inputs, state: bytes }, { ...expectation, phase: phase as "pre_put" | "pre_commit" | "post_restore" }) : verifyTargetSupplement({ ...inputs, supplement: bytes }, expectation);
       if (result.verdict === "target_state_structurally_matched" || result.verdict === "target_supplement_structurally_matched") return false;
+      if (result.reason === "not_canonical") noncanonicalObservation = true; // K182
       // A concrete value mismatch is inspectable; unavailable upstream evidence cannot clear an operand.
       return !["phase_binding_mismatch", "retained_roasts_mismatch", "tombstones_mismatch", "revisions_mismatch", "counts_mismatch", "stage_count_mismatch", "stage_facts_mismatch", "quality_nonzero", "orphans_nonzero", "stale_ip_hashes_nonzero", "coordination_below_floor", "profile_nonzero", "profile_mismatch", "presence_mismatch"].includes(result.reason); // K121
-    });
-  });
+    }).some(Boolean);
+  }).some(Boolean);
   const phaseExposure = inputs.observations.some((slot, i) => [slot.state, slot.supplement].some(bytes => {
     if (bytes === null) return false;
     const observed = z.object({ phase: phaseSchema }).safeParse(decode(bytes));
@@ -234,7 +239,7 @@ function verify(inputs: TargetContinuityInputs, expected: TargetContinuityExpect
   }));
   const loaded = expected.lastPhase !== "preflight" || expected.executionExtent !== "before_copy" || chain?.phases.some(p => p.ordinal >= 2 || p.phase !== "preflight") || rawPhases.length > 0; // K08 K79 K80 K107
   const stageResidual = (loaded && preflightScopeConflict) || (requiredPrefixMissing && ["preflight", "pre_put"].includes(expected.lastPhase)) || unresolvedObservation || preflightAmbiguous || integrityConflict || committed || ["post_put", "pre_commit", "post_restore"].includes(expected.lastPhase) || // K92 K93 K105 K109 K118
-    expected.executionExtent === "put_possible" || expected.executionExtent === "unknown" ||
+    expected.executionExtent === "put_possible" || expected.executionExtent === "unknown" || // K184 K185
     !preStage.success || preStage.data.observations.stage.value > 0 || // K75 K76
     chain?.phases.some(p => p.ordinal >= 3 || ["post_put", "pre_commit", "post_restore"].includes(p.phase)) || // K77
     phaseExposure ||
@@ -244,10 +249,46 @@ function verify(inputs: TargetContinuityInputs, expected: TargetContinuityExpect
       const stage = z.object({ reported_rows: integer, entries: z.array(z.unknown()) }).safeParse(raw.data.observations.stage.value);
       return !stage.success || stage.data.reported_rows > 0 || stage.data.entries.length > 0; // K05 K06 K07
     });
+  // Positive recovery proof: all non-value evidence must confirm the open write.
+  const queryRefs = new Set<string>();
+  const comparisonEnvelope = (value: unknown, keys: readonly string[]): boolean => {
+    const root = z.object({ observations: z.record(z.string(), z.unknown()) }).safeParse(value);
+    if (!root.success || Object.keys(root.data.observations).join(",") !== keys.join(",")) return false; // K159 K160
+    return keys.every(key => {
+      const item = z.strictObject({ query: ref, status: z.enum(["observed", "unobserved", "failed", "indeterminate"]), value: z.unknown().optional() }).safeParse(root.data.observations[key]); // K161
+      const rawItem = root.data.observations[key];
+      const itemOrder = rawItem !== null && typeof rawItem === "object" && ["query,status,value", "query,status"].includes(Object.keys(rawItem).join(",")); // K179
+      if (!item.success || !itemOrder || queryRefs.has(item.data.query)) return false;
+      queryRefs.add(item.data.query); return true;
+    });
+  };
+  const recordShapeConfirmed = observationBytes.every(({ kind, bytes }) => {
+    const raw = z.record(z.string(), z.unknown()).safeParse(decode(bytes));
+    return raw.success && Object.keys(raw.data).join(",") === "evidence,version,phase,attempt,target_db,baseline,preflight,session,transaction,observations" && raw.data.evidence === "roastpilot/c9-c4/restore-target-" + kind && raw.data.version === 1; // K174 K175 K176
+  });
+  const preflightHeader = z.strictObject({
+    evidence: z.literal("roastpilot/c9-c4/restore-target-preflight"), version: z.literal(1),
+    cloud_commit: z.literal(expected.preflight.cloud_commit), plan_commit: z.literal(expected.preflight.plan_commit),
+    source_db: z.literal(expected.preflight.source_db), target_db: text, // K201
+    capture: z.literal(expected.preflight.capture), manifest: z.literal(expected.preflight.manifest), attempt: ref, // K202 K203
+    session: ref, transaction: ref, observations: z.unknown(),
+  }).safeParse(decode(inputs.preflight));
+  const headerOrder = preflightHeader.success && Object.keys(decode(inputs.preflight) as object).join(",") === Object.keys(preflightHeader.data).join(","); // K180
+  const preflightContext = preflightScope.success ? preflightScope.data.observations.context.value : undefined;
+  const contextRecord = z.object({ observations: z.object({ context: z.object({ value: z.record(z.string(), z.unknown()) }) }) }).safeParse(decode(inputs.preflight));
+  const contextConfirmed = contextRecord.success && Object.keys(contextRecord.data.observations.context.value).join(",") === "database,schema,owner_role" && preflightContext?.schema === "APP" && preflightContext.owner_role === expected.preflight.owner_role; // K181
+  const preflightComparisonConfirmed = admission.verdict === "target_preflight_structurally_eligible" || (admission.verdict === "evidence_rejected" && ["schema", "nonempty_table", "nonempty_stage", "wrong_coordination"].includes(admission.reason)); // K177
+  const comparisonEnvelopesConfirmed = comparisonEnvelope(decode(inputs.preflight), ["context", "table_counts", "coordination", "stage"]) && inputs.observations.every((slot, i) =>
+    (["state", "supplement"] as const).every(kind => {
+      const bytes = slot[kind]; if (bytes === null) return true;
+      return comparisonEnvelope(decode(bytes), kind === "state" ? ["retained_roasts", "tombstones", "revisions", "counts"] : i < 3 ? ["stage"] : i === 3 ? ["stage", "coordination", "quality"] : ["stage", "profiles", "presence", "orphans", "stale_ip_hashes", "quality"]);
+    }));
+  const confirmedOpen = recordShapeConfirmed && comparisonEnvelopesConfirmed && preflightComparisonConfirmed && !noncanonicalObservation; // K171 K172
+  const comparisonReasons: readonly Reason[] = ["schema", "nonempty_table", "nonempty_stage", "wrong_coordination", "duplicate_roast_identity", "duplicate_tombstone_identity", "duplicate_revision_identity", "observation_incomplete", "observation_contradiction", "retained_roasts_mismatch", "tombstones_mismatch", "revisions_mismatch", "counts_mismatch", "stage_count_mismatch", "stage_duplicate", "stage_tombstoned", "stage_unexpected", "stage_missing", "stage_facts_mismatch", "quality_nonzero", "orphans_nonzero", "stale_ip_hashes_nonzero", "coordination_invalid", "coordination_below_floor", "profile_nonzero", "profile_mismatch", "presence_duplicate", "presence_mismatch", "profile_zero_conflict", "variant_scope_incomplete"];
   const finish = (phase: ContinuityPhase, check: Check, outcome: Outcome, reason: Reason): TargetContinuityResult => ({
     phase, check, outcome, reason,
     responsibility: outcome === "target_continuity_structurally_matched" ? "keep_writers_disconnected" // K09
-      : committed || expected.executionExtent === "unknown" || (loaded && (integrityConflict || preflightIdentityAmbiguous || preflightScopeConflict || requiredPrefixMissing)) ? "isolate_target" : loaded ? "rollback_rows" : "stop_before_copy", // K10 K11 K146
+      : committed || integrityConflict || preflightIdentityAmbiguous || preflightScopeConflict || !headerOrder || !contextConfirmed || requiredPrefixMissing ? "isolate_target" : loaded ? confirmedOpen && comparisonReasons.includes(reason) ? "rollback_rows" : "isolate_target" : "stop_before_copy", // K10 K11 K146 K173 K166 K167 K178 K152 K153 K204
     stageResidual, keepWritersDisconnected: true, outstanding: corroborations, // K125
   });
   const fail = (reason: Reason, phase: ContinuityPhase = "preflight", outcome: Outcome = "evidence_rejected") => finish(phase, "continuity", outcome, reason);
@@ -256,7 +297,7 @@ function verify(inputs: TargetContinuityInputs, expected: TargetContinuityExpect
   // Preserve array order; the generic predecessor encoder sorts collections and is deliberately not used here.
   if (canonical.length !== inputs.continuity.length) return fail("not_canonical"); // K14
   if (!canonical.every((byte, index) => inputs.continuity[index] === byte)) return fail("not_canonical"); // K15 K145
-  if (sha256Hex(inputs.continuity) !== expected.continuityDigest) return fail("continuity_digest_mismatch"); // K16
+  if (sha256Hex(inputs.continuity) !== expected.continuityDigest) return fail("continuity_digest_mismatch"); // K16 K165
   const { preflight, reconciliation } = expected;
   if (preflight.source_db !== reconciliation.sourceDb) return fail("independent_binding_mismatch"); // K17
   if (preflight.capture !== reconciliation.capture) return fail("independent_binding_mismatch"); // K18
@@ -268,13 +309,13 @@ function verify(inputs: TargetContinuityInputs, expected: TargetContinuityExpect
   if (record.baseline !== expected.baselineDigest) return fail("binding_mismatch"); // K24
   if (record.preflight !== expected.preflightDigest) return fail("binding_mismatch"); // K25
   if (sha256Hex(inputs.preflight) !== expected.preflightDigest) return fail("binding_mismatch"); // K119
-  if (sha256Hex(inputs.baseline) !== expected.baselineDigest) return fail("binding_mismatch"); // K120
+  if (sha256Hex(inputs.baseline) !== expected.baselineDigest) return fail("binding_mismatch"); // K120 K148
   const length = phases.indexOf(expected.lastPhase) + 1;
-  if (record.phases.length !== length) return fail("phase_order"); // K26
+  if (record.phases.length !== length) return fail("phase_order"); // K26 K154 K88
   if (inputs.observations.length > length) return fail("observation_slots"); // K27
   const requiredExtent = length === 1 ? "before_copy" : length === 2 ? "open_before_put" : "put_possible";
-  if (expected.executionExtent !== requiredExtent) return fail("execution_extent_mismatch"); // K28
-  if (expected.commitStatus !== (length === 5 ? "committed" : "not_attempted")) return fail("commit_status_mismatch"); // K29
+  if (expected.executionExtent !== requiredExtent) return fail("execution_extent_mismatch"); // K28 K168
+  if (expected.commitStatus !== (length === 5 ? "committed" : "not_attempted")) return fail("commit_status_mismatch"); // K29 K164
   if (length < 5 && (expected.commitQuery !== null || expected.readSession !== null || expected.readTransaction !== null)) return fail("commit_status_mismatch"); // K30 K31 K32
   if (length === 5 && (expected.commitQuery === null || expected.readSession === null)) return fail("commit_status_mismatch"); // K33 K34
   const queries = new Set<string>();
@@ -287,10 +328,10 @@ function verify(inputs: TargetContinuityInputs, expected: TargetContinuityExpect
     }
     return true;
   };
-  if (!remember(inputs.preflight)) return fail("query_reuse");
+  if (!remember(inputs.preflight)) return fail("query_reuse"); // K183
   for (const [index, phase] of record.phases.entries()) {
-    if (phase.ordinal !== index + 1) return fail("phase_order", phase.phase); // K36
-    if (phase.phase !== phases[index]) return fail("phase_order", phase.phase); // K37
+    if (phase.ordinal !== index + 1) return fail("phase_order", phase.phase); // K36 K155 K169
+    if (phase.phase !== phases[index]) return fail("phase_order", phase.phase); // K37 K156 K95
     const post = phase.phase === "post_restore";
     if (phase.session !== (post ? expected.readSession : preflight.session)) return fail("session_mismatch", phase.phase); // K38
     if (phase.transaction !== (post ? expected.readTransaction : preflight.transaction)) return fail("transaction_mismatch", phase.phase); // K39
@@ -304,23 +345,24 @@ function verify(inputs: TargetContinuityInputs, expected: TargetContinuityExpect
       if (phase.commit.transaction !== preflight.transaction) return fail("commit_binding_mismatch", phase.phase); // K45
     }
     const slot = inputs.observations[index];
-    if (slot === undefined) continue;
+    // The preflight position is an explicit null/null slot. Forbidden refs remain checked without bytes.
+
     const stateRequired = index === 1 || index === 3 || index === 4;
     const supplementRequired = index !== 0;
     for (const [kind, required] of [["state", stateRequired], ["supplement", supplementRequired]] as const) {
-      const bytes = slot[kind], digest = phase[kind];
-      if (!required && (bytes !== null || digest !== null)) return fail("observation_forbidden", phase.phase); // K47 K48 K81 K82
+      const bytes = slot?.[kind] ?? null, digest = phase[kind];
+      if (!required && (bytes !== null || digest !== null)) return fail("observation_forbidden", phase.phase); // K47 K48 K81 K82 K158
       if (required && bytes !== null && digest === null) return fail("observation_slots", phase.phase); // K50 K84
       if (bytes !== null) {
         if (sha256Hex(bytes) !== digest) return fail("observation_digest_mismatch", phase.phase); // K51
-        if (!remember(bytes)) return fail("query_reuse", phase.phase); // K52
+        if (!remember(bytes)) return fail("query_reuse", phase.phase); // K52 K162
         const metadata = z.object({
           evidence: z.literal("roastpilot/c9-c4/restore-target-" + kind), version: z.literal(1), phase: phaseSchema,
           attempt: ref, target_db: text, baseline: ref, preflight: ref, session: ref, transaction: ref.nullable(),
         }).safeParse(decode(bytes));
         if (!metadata.success) return finish(phase.phase, kind, "evidence_rejected", "schema"); // K96
         const observed = metadata.data;
-        if ([[observed.phase, phase.phase], [observed.attempt, record.attempt], [observed.target_db, record.target_db],
+        if ([[observed.phase, phase.phase], [observed.attempt, record.attempt], [observed.target_db, record.target_db], // K163 K74
           [observed.baseline, record.baseline], [observed.preflight, record.preflight], [observed.session, phase.session],
           [observed.transaction, phase.transaction]].some(([actual, binding]) => actual !== binding)) return finish(phase.phase, kind, "evidence_rejected", "phase_binding_mismatch"); // K97
 

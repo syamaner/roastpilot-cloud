@@ -245,7 +245,7 @@ it("K27 checks the specified witness", () => {
   const f = sample("preflight"); f.inputs = { ...f.inputs, observations: [...f.inputs.observations, { state: null, supplement: null }] }; check(f, "observation_slots");
 });
 it("K28 checks the specified witness", () => {
-  const f = sample("pre_put"); f.expectation = { ...f.expectation, executionExtent: "put_possible" }; check(f, "execution_extent_mismatch", "evidence_rejected", { stageResidual: true, responsibility: "rollback_rows", keepWritersDisconnected: true });
+  const f = sample("pre_put"); f.expectation = { ...f.expectation, executionExtent: "put_possible" }; check(f, "execution_extent_mismatch", "evidence_rejected", { stageResidual: true, responsibility: "isolate_target", keepWritersDisconnected: true });
 });
 it("K29 checks the specified witness", () => {
   const f = sample("pre_put"); f.expectation = { ...f.expectation, commitStatus: "unknown" }; check(f, "commit_status_mismatch", "evidence_rejected", { responsibility: "isolate_target" });
@@ -375,7 +375,7 @@ it("K07 checks the specified witness", () => {
 });
 it("K08 checks the specified witness", () => {
   const f = sample("preflight"); f.expectation = { ...f.expectation, executionExtent: "open_before_put" };
-  expect(verify(f)).toMatchObject({ responsibility: "rollback_rows", stageResidual: false });
+  expect(verify(f)).toMatchObject({ responsibility: "isolate_target", stageResidual: false });
 });
 it("K09 checks the specified witness", () => {
   const f = sample("preflight"); matched(f); expect(verify(f).responsibility).toBe("keep_writers_disconnected");
@@ -408,6 +408,8 @@ it("K73 checks the specified witness", () => {
   const f = sample("preflight"); f.expectation = { ...f.expectation, commitQuery: ref(42) }; expect(verify(f).responsibility).toBe("isolate_target");
 });
 it("K74 checks the specified witness", () => {
+  const later = sample("pre_commit"); stateMismatch(later); later.states[3].phase = "post_restore"; refresh(later);
+  check(later, "phase_binding_mismatch", "evidence_rejected", { phase: "pre_commit", responsibility: "isolate_target", stageResidual: true });
   const f = sample("pre_put"); f.states[1].phase = "post_restore"; refresh(f);
   expect(verify(f)).toMatchObject({ responsibility: "isolate_target", stageResidual: true, reason: "phase_binding_mismatch" });
 });
@@ -429,7 +431,7 @@ it("K78 checks the specified witness", () => {
 });
 it("K79 checks the specified witness", () => {
   const f = sample("preflight"); f.record.phases[0].phase = "pre_put"; envelope(f);
-  expect(verify(f)).toMatchObject({ responsibility: "rollback_rows", reason: "phase_order" });
+  expect(verify(f)).toMatchObject({ responsibility: "isolate_target", reason: "phase_order" });
 });
 it("K80 checks the specified witness", () => {
   const f = sample("preflight"); f.inputs = { ...f.inputs, observations: [{ state: encode({ phase: "pre_put" }), supplement: null }] };
@@ -503,6 +505,12 @@ for (const [id, kind] of [["K89", "supplement"], ["K90", "state"]] as const) it(
   expect(verify(f)).toMatchObject({ reason: "observation_missing", stageResidual: true, responsibility: "isolate_target" });
 });
 it("K91 checks the specified witness", () => {
+  const comparison = sample("pre_put"); Object.assign(comparison.supplements[1].observations.stage.value!, { reported_rows: "bad-value" }); refresh(comparison);
+  expect(verify(comparison).responsibility).toBe("rollback_rows");
+  const operands = [...comparison.inputs.observations];
+  const duplicated = new TextEncoder().encode(new TextDecoder().decode(operands[1].supplement!).replace('"version":1', '"version":1,"version":1'));
+  operands[1] = { ...operands[1], supplement: duplicated }; comparison.inputs = { ...comparison.inputs, observations: operands }; comparison.record.phases[1].supplement = hash(duplicated); envelope(comparison);
+  expect(verify(comparison).responsibility).toBe("isolate_target");
   const f = sample("pre_put"), slots = [...f.inputs.observations];
   const duplicate = new TextEncoder().encode(new TextDecoder().decode(slots[1].supplement!).replace('"version":1', '"version":1,"version":1'));
   slots[1] = { ...slots[1], supplement: duplicate }; f.inputs = { ...f.inputs, observations: slots };
@@ -525,7 +533,7 @@ it("K94 checks the specified witness", () => {
 });
 it("K95 checks the specified witness", () => {
   const f = sample("preflight"); f.record.phases[0].phase = "post_restore"; envelope(f);
-  expect(verify(f).responsibility).toBe("isolate_target");
+  expect(verify(f)).toMatchObject({ responsibility: "isolate_target", reason: "phase_order" });
 });
 it("K96 checks the specified witness", () => {
   const f = sample("pre_put"); f.states[1].evidence = "wrong-evidence"; refresh(f); check(f, "schema", "evidence_rejected", { check: "state" });
@@ -739,9 +747,9 @@ it("K118 checks the specified witness", () => {
   for (const kind of ["state", "supplement"] as const) {
     const f = sample("pre_put");
     Object.assign(kind === "state" ? f.states[1] : f.supplements[1], { extra: true }); refresh(f);
-    expect(verify(f)).toMatchObject({ reason: "schema", stageResidual: true, responsibility: "rollback_rows" });
+    expect(verify(f)).toMatchObject({ reason: "schema", stageResidual: true, responsibility: "isolate_target" });
     stoppedSource(f);
-    expect(verify(f)).toMatchObject({ reason: "source_discontinuity", stageResidual: true, responsibility: "rollback_rows" });
+    expect(verify(f)).toMatchObject({ reason: "source_discontinuity", stageResidual: true, responsibility: "isolate_target" });
   }
 });
 it("same write session permits a fresh read transaction and rejects reuse across read sessions", () => {
@@ -766,12 +774,12 @@ function sameNameChain(f: Sample) {
 it("records early clean versus malformed controls without changing exposure policy", () => {
   const clean = sample("pre_put"); matched(clean); expect(verify(clean).stageResidual).toBe(false);
   const malformed = sample("pre_put"); Object.assign(malformed.states[1], { extra: true }); refresh(malformed);
-  expect(verify(malformed)).toMatchObject({ reason: "schema", responsibility: "rollback_rows", stageResidual: true });
+  expect(verify(malformed)).toMatchObject({ reason: "schema", responsibility: "isolate_target", stageResidual: true });
   for (const invalid of [false, true]) {
     const f = sample("pre_put");
     if (invalid) { Object.assign(f.states[1], { extra: true }); refresh(f); }
     stoppedSource(f);
-    expect(verify(f)).toMatchObject({ outcome: "reconciliation_stopped", reason: "source_discontinuity", responsibility: "rollback_rows", stageResidual: true });
+    expect(verify(f)).toMatchObject({ outcome: "reconciliation_stopped", reason: "source_discontinuity", responsibility: "isolate_target", stageResidual: true });
   }
 });
 it("real predecessor stops and pending results retain duties at every later checkpoint", () => {
@@ -784,7 +792,7 @@ it("real predecessor stops and pending results retain duties at every later chec
       if (mode === "failed_preflight") { f.pre.observations.table_counts.value!.cloud_roasts = 1; replacePreflight(f); }
       const reason = mode === "stop" ? "source_discontinuity" : mode === "unobserved" ? "source_unobserved" : mode === "same_name" ? "same_name_authority" : "nonempty_table";
       const outcome = mode === "stop" ? "reconciliation_stopped" : mode === "failed_preflight" ? "evidence_rejected" : "evidence_incomplete";
-      expect(verify(f)).toMatchObject({ phase: "preflight", reason, outcome, responsibility: phase === "post_restore" ? "isolate_target" : "rollback_rows", stageResidual: true });
+      expect(verify(f)).toMatchObject({ phase: "preflight", reason, outcome, responsibility: mode === "failed_preflight" && phase !== "post_restore" ? "rollback_rows" : "isolate_target", stageResidual: true });
     }
   }
 });
@@ -855,7 +863,7 @@ it("K121 checks the specified witness", () => {
 it("same-name and unobserved source pending tie retains preflight priority", () => {
   for (const phase of ["preflight", "pre_put", "pre_commit", "post_restore"] as const) {
     const f = sample(phase); sameNameChain(f); unobservedSource(f);
-    expect(verify(f)).toMatchObject({ reason: "same_name_authority", outcome: "evidence_incomplete", check: "preflight", responsibility: phase === "preflight" ? "stop_before_copy" : phase === "post_restore" ? "isolate_target" : "rollback_rows", stageResidual: phase !== "preflight" });
+    expect(verify(f)).toMatchObject({ reason: "same_name_authority", outcome: "evidence_incomplete", check: "preflight", responsibility: phase === "preflight" ? "stop_before_copy" : "isolate_target", stageResidual: phase !== "preflight" });
   }
 });
 
@@ -912,13 +920,13 @@ it("K126 checks the specified witness", () => {
   try { expect(verify(f).keepWritersDisconnected).toBe(true); } finally { spy.mockRestore(); }
 });
 it("K127 checks the specified witness", () => {
-  for (const phase of ["pre_put", "pre_commit"] as const) for (const field of ["session", "transaction"] as const) for (const value of [null, ref(89006)]) {
+  for (const phase of ["preflight", "pre_put", "pre_commit"] as const) for (const field of ["session", "transaction"] as const) for (const value of [null, ref(89006)]) {
     const f = sample(phase); Object.assign(f.expectation.preflight, { [field]: value });
     expect(verify(f)).toMatchObject({ responsibility: "isolate_target", keepWritersDisconnected: true });
   }
 });
 it("K128 checks the specified witness", () => {
-  for (const phase of ["pre_put", "pre_commit"] as const) for (const field of ["session", "transaction"] as const) for (const value of [null, ref(89001), undefined]) {
+  for (const phase of ["preflight", "pre_put", "pre_commit"] as const) for (const field of ["session", "transaction"] as const) for (const value of [null, ref(89001), undefined]) {
     const f = sample(phase); if (value === undefined) Reflect.deleteProperty(f.pre, field); else Object.assign(f.pre, { [field]: value }); replacePreflight(f);
     expect(verify(f)).toMatchObject({ reason: value === null || value === undefined ? "schema" : "binding_mismatch", responsibility: "isolate_target", keepWritersDisconnected: true });
     stoppedSource(f);
@@ -929,7 +937,7 @@ it("K129 checks the specified witness", () => {
   const aligned = sample("pre_put");
   aligned.record.phases[1].transaction = aligned.states[1].transaction = aligned.supplements[1].transaction = ref(89002); refresh(aligned);
   check(aligned, "transaction_mismatch", "evidence_rejected", { responsibility: "isolate_target", keepWritersDisconnected: true });
-  for (const phase of ["pre_put", "pre_commit"] as const) for (const field of ["transaction", "session"] as const) for (const value of [null, ref(89002), undefined]) {
+  for (const phase of ["preflight", "pre_put", "pre_commit"] as const) for (const field of ["transaction", "session"] as const) for (const value of [null, ref(89002), undefined]) {
     const f = sample(phase), i = phases.indexOf(phase);
     if (value === undefined) Reflect.deleteProperty(f.record.phases[i], field); else Object.assign(f.record.phases[i], { [field]: value }); envelope(f);
     const reason = value === undefined || (field === "session" && value === null) ? "schema" : field === "session" ? "session_mismatch" : "transaction_mismatch";
@@ -1127,7 +1135,7 @@ for (const [id, reason] of [["K139", "not_canonical"], ["K140", "schema"], ["K14
   const clean = sample("preflight"); matched(clean); expect(verify(clean).stageResidual).toBe(false);
   const f = ambiguityFixture(reason);
   expect(preflightProducer.verifyTargetPreflight(f.inputs.preflight, f.expectation.preflight)).toMatchObject({ verdict: "evidence_rejected", reason });
-  expect(verify(f)).toMatchObject({ outcome: "evidence_rejected", stageResidual: true, responsibility: "stop_before_copy", keepWritersDisconnected: true });
+  expect(verify(f)).toMatchObject({ outcome: "evidence_rejected", stageResidual: true, responsibility: ["schema", "not_canonical", "binding_mismatch", "wrong_context"].includes(reason) ? "isolate_target" : "stop_before_copy", keepWritersDisconnected: true });
 });
 it("K145 checks the specified witness", () => {
   const phase = sample("pre_put"); matched(phase);
@@ -1155,16 +1163,16 @@ it("K146 checks the specified witness", () => {
     check(f, "independent_binding_mismatch", "evidence_rejected", { responsibility: "isolate_target", stageResidual: true, keepWritersDisconnected: true });
   }
   const before = sample("preflight"); before.record.target_db = "OTHER_RECOVERY"; envelope(before);
-  check(before, "binding_mismatch", "evidence_rejected", { responsibility: "stop_before_copy", keepWritersDisconnected: true });
+  check(before, "binding_mismatch", "evidence_rejected", { responsibility: "isolate_target", keepWritersDisconnected: true });
 });
 it("K147 checks the specified witness", () => {
-  for (const phase of ["pre_put", "pre_commit"] as const) for (const field of ["attempt", "target_db", "database", "missing_context"] as const) {
+  for (const phase of ["preflight", "pre_put", "pre_commit"] as const) for (const field of ["attempt", "target_db", "database", "missing_context"] as const) {
     const f = sample(phase);
     if (field === "database") f.pre.observations.context.value!.database = "OTHER_RECOVERY";
     else if (field === "missing_context") { f.pre.observations.context.status = "unobserved"; f.pre.observations.context.value = null; }
     else Object.assign(f.pre, { [field]: field === "target_db" ? "OTHER_RECOVERY" : ref(92004) });
     replacePreflight(f);
-    expect(verify(f)).toMatchObject({ responsibility: "isolate_target", stageResidual: true, keepWritersDisconnected: true });
+    expect(verify(f)).toMatchObject({ responsibility: "isolate_target", stageResidual: phase !== "preflight" || field !== "missing_context", keepWritersDisconnected: true });
     if (field === "attempt" || field === "target_db") {
       Reflect.deleteProperty(f.pre, field); replacePreflight(f);
       expect(verify(f)).toMatchObject({ responsibility: "isolate_target", stageResidual: true, keepWritersDisconnected: true });
@@ -1182,15 +1190,17 @@ it("K148 checks the specified witness", () => {
   }
 });
 it("K149 checks the specified witness", () => {
+  const before = sample("preflight"), noncanonical = new Uint8Array([...before.inputs.graph, 10]); before.inputs = { ...before.inputs, graph: noncanonical }; before.expectation = { ...before.expectation, reconciliation: { ...before.expectation.reconciliation, graph: hash(noncanonical) } }; expect(verify(before).responsibility).toBe("isolate_target");
   const bad = sample("pre_put"), graph = new Uint8Array([...bad.inputs.graph, 10]);
   bad.inputs = { ...bad.inputs, graph }; bad.expectation = { ...bad.expectation, reconciliation: { ...bad.expectation.reconciliation, graph: hash(graph) } };
   check(bad, "not_canonical", "evidence_rejected", { responsibility: "isolate_target", stageResidual: true, keepWritersDisconnected: true });
   for (const mode of ["stop", "unobserved"] as const) {
     const clean = sample("pre_put"); if (mode === "stop") stoppedSource(clean); else unobservedSource(clean);
-    check(clean, mode === "stop" ? "source_discontinuity" : "source_unobserved", mode === "stop" ? "reconciliation_stopped" : "evidence_incomplete", { responsibility: "rollback_rows", stageResidual: true, keepWritersDisconnected: true });
+    check(clean, mode === "stop" ? "source_discontinuity" : "source_unobserved", mode === "stop" ? "reconciliation_stopped" : "evidence_incomplete", { responsibility: "isolate_target", stageResidual: true, keepWritersDisconnected: true });
   }
 });
 it("K150 checks the specified witness", () => {
+  const before = sample("preflight"); stoppedSource(before); before.inputs = { ...before.inputs, baseline: new Uint8Array([...before.inputs.baseline, 10]) }; bindBaseline(before); expect(verify(before).responsibility).toBe("isolate_target");
   const f = sample("pre_put"); stoppedSource(f); f.inputs = { ...f.inputs, baseline: new Uint8Array([...f.inputs.baseline, 10]) }; bindBaseline(f);
   check(f, "source_discontinuity", "reconciliation_stopped", { responsibility: "isolate_target", stageResidual: true, keepWritersDisconnected: true });
   const g = sample("pre_put"); g.inputs = { ...g.inputs, baseline: encode({ substituted: true }) }; bindBaseline(g);
@@ -1204,7 +1214,7 @@ it("real source stop retains precedence over producer-only errors while metadata
   const bad = sample("pre_commit"); stoppedSource(bad); bad.states[3].session = ref(92005); refresh(bad);
   check(bad, "phase_binding_mismatch", "evidence_rejected", { phase: "pre_commit", check: "state", responsibility: "isolate_target" });
   const body = sample("pre_commit"); stoppedSource(body); Object.assign(body.states[3], { extra: true }); refresh(body);
-  check(body, "source_discontinuity", "reconciliation_stopped", { phase: "preflight", check: "baseline", responsibility: "rollback_rows" });
+  check(body, "source_discontinuity", "reconciliation_stopped", { phase: "preflight", check: "baseline", responsibility: "isolate_target" });
 });
 it("reports raw reconciliation substitution diagnostics without changing producer ordering", () => {
   const f = sample("preflight"); f.inputs = { ...f.inputs, reconciliation: encode({ substituted: true }) };
@@ -1213,4 +1223,229 @@ it("reports raw reconciliation substitution diagnostics without changing produce
   check(f, "capture_unverified", "evidence_rejected", { check: "baseline" });
   const control = sample("preflight"); control.inputs = { ...control.inputs, capture: control.inputs.capture.slice(0, -1) };
   check(control, "capture_unverified", "evidence_rejected", { check: "baseline" });
+});
+
+it("K152 checks the specified witness", () => {
+  for (const phase of ["preflight", "pre_put", "pre_commit"] as const) for (const kind of ["preflight", "state", "supplement"] as const) {
+    if (phase === "preflight" && kind !== "preflight") continue;
+    const f = sample(phase), i = phases.indexOf(phase);
+    if (kind === "preflight") { Object.assign(f.pre, { read_only: true }); replacePreflight(f); }
+    else { Object.assign(kind === "state" ? f.states[i] : f.supplements[i], { read_only: true }); refresh(f); }
+    expect(verify(f)).toMatchObject({ responsibility: "isolate_target", stageResidual: true });
+    if (phase !== "preflight") { stateMismatch(f); refresh(f); expect(verify(f).responsibility).toBe("isolate_target"); }
+  }
+});
+it("K153 checks the specified witness", () => {
+  for (const phase of ["preflight", "pre_put", "pre_commit"] as const) for (const kind of ["preflight", "state", "supplement"] as const) {
+    if (phase === "preflight" && kind !== "preflight") continue;
+    const f = sample(phase), i = phases.indexOf(phase);
+    if (kind === "preflight") { Object.assign(f.pre, { commit: {} }); replacePreflight(f); }
+    else { Object.assign(kind === "state" ? f.states[i] : f.supplements[i], { commit: {} }); refresh(f); }
+    expect(verify(f)).toMatchObject({ responsibility: "isolate_target", stageResidual: true });
+    stoppedSource(f); expect(verify(f)).toMatchObject({ reason: "source_discontinuity", responsibility: "isolate_target", stageResidual: true });
+  }
+});
+for (const [id, change] of [["K154", "length"], ["K155", "ordinal"], ["K156", "phase"]] as const) it(id + " checks the specified witness", () => {
+  const f = sample("pre_commit"); stateMismatch(f); refresh(f);
+  if (change === "length") f.record.phases.pop();
+  if (change === "ordinal") f.record.phases[3].ordinal = 3;
+  if (change === "phase") f.record.phases[3].phase = "pre_put";
+  envelope(f); expect(verify(f)).toMatchObject({ responsibility: "isolate_target", reason: "phase_order" });
+});
+for (const [id, kind] of [["K157", "required"], ["K158", "forbidden"]] as const) it(id + " checks the specified witness", () => {
+  const f = sample("pre_put"); stateMismatch(f); refresh(f);
+  if (kind === "required") omitPeer(f, 1, "supplement");
+  else { f.record.phases[0].state = ref(94001); f.inputs = { ...f.inputs, observations: f.inputs.observations.slice(1) }; envelope(f); }
+  expect(verify(f)).toMatchObject({ responsibility: "isolate_target", stageResidual: true });
+  const missingSlot = sample("preflight"); missingSlot.record.phases[0].supplement = ref(94002); envelope(missingSlot);
+  missingSlot.inputs = { ...missingSlot.inputs, observations: [] };
+  check(missingSlot, "observation_forbidden", "evidence_rejected", { responsibility: "isolate_target" });
+});
+for (const [id, mode] of [["K159", "missing"], ["K160", "extra"], ["K161", "status"], ["K162", "query"]] as const) it(id + " checks the specified witness", () => {
+  const f = sample("pre_commit"); stateMismatch(f); refresh(f);
+  if (mode === "missing") Object.assign(f.supplements[3], { observations: null });
+  if (mode === "extra") Object.assign(f.supplements[3].observations, { extra: observed(94003, 0) });
+  if (mode === "status") f.supplements[3].observations.quality!.status = "unknown";
+  if (mode === "query") f.supplements[3].observations.quality!.query = f.pre.observations.stage.query;
+  refresh(f); expect(verify(f)).toMatchObject({ responsibility: "isolate_target", reason: mode === "query" ? "query_reuse" : "retained_roasts_mismatch" });
+  const control = sample("pre_commit"); stateMismatch(control); refresh(control); expect(verify(control).responsibility).toBe("rollback_rows");
+});
+it("K163 checks the specified witness", () => {
+  const f = sample("pre_commit"); stateMismatch(f); f.supplements[3].phase = "pre_put"; refresh(f);
+  expect(verify(f).responsibility).toBe("isolate_target");
+});
+for (const [id, defect] of [["K164", "commit"], ["K165", "integrity"], ["K166", "canonical"], ["K167", "scope"], ["K168", "extent"], ["K169", "order"], ["K170", "slots"], ["K171", "queries"], ["K172", "source"]] as const) it(id + " checks the specified witness", () => {
+  const f = sample("pre_commit"); stateMismatch(f); refresh(f);
+  if (defect === "commit") f.expectation = { ...f.expectation, commitStatus: "unknown" };
+  if (defect === "integrity") f.expectation = { ...f.expectation, continuityDigest: ref(94004) };
+  if (defect === "canonical") bindPreflightBytes(f, new TextEncoder().encode(new TextDecoder().decode(f.inputs.preflight) + "\n"));
+  if (defect === "scope") { f.pre.observations.context.value!.database = "OTHER_RECOVERY"; replacePreflight(f); }
+  if (defect === "extent") f.expectation = { ...f.expectation, executionExtent: "open_before_put" };
+  if (defect === "order") { f.record.phases[3].ordinal = 2; envelope(f); }
+  if (defect === "slots") omitPeer(f, 3, "supplement");
+  if (defect === "queries") { f.supplements[3].observations.quality!.status = "unknown"; refresh(f); }
+  if (defect === "source") stoppedSource(f);
+  expect(verify(f).responsibility).toBe("isolate_target");
+  if (defect === "source") {
+    const peer = sample("pre_commit"); stateMismatch(peer);
+    const { entries, reported_rows } = peer.supplements[3].observations.stage.value!;
+    peer.supplements[3].observations.stage.value = { entries, reported_rows }; refresh(peer);
+    expect(verify(peer).responsibility).toBe("isolate_target");
+  }
+  if (defect === "commit") expect(verify(f).reason).toBe("commit_status_mismatch");
+  if (defect === "integrity") expect(verify(f).reason).toBe("continuity_digest_mismatch");
+  if (defect === "canonical") {
+    const before = sample("preflight"); bindPreflightBytes(before, new TextEncoder().encode(new TextDecoder().decode(before.inputs.preflight) + "\n"));
+    expect(verify(before).responsibility).toBe("isolate_target");
+  }
+  if (defect === "scope") {
+    const before = sample("preflight"); before.pre.observations.context.value!.database = "OTHER_RECOVERY"; replacePreflight(before);
+    expect(verify(before).responsibility).toBe("isolate_target");
+  }
+});
+it("K173 checks the specified witness", () => {
+  for (const phase of ["preflight", "pre_put", "pre_commit"] as const) for (const field of ["session", "transaction", "attempt", "target_db"] as const) {
+    const f = sample(phase); Object.assign(f.pre, { [field]: field === "target_db" ? "OTHER_RECOVERY" : ref(94005) }); replacePreflight(f);
+    expect(verify(f).responsibility).toBe("isolate_target");
+  }
+});
+for (const [id, field] of [["K174", "extra"], ["K175", "evidence"], ["K176", "version"]] as const) it(id + " checks the specified witness", () => {
+  const f = sample("pre_commit"); stateMismatch(f); Object.assign(f.supplements[3], { [field]: field === "version" ? 2 : "wrong" }); refresh(f);
+  expect(verify(f).responsibility).toBe("isolate_target");
+});
+it("K177 checks the specified witness", () => {
+  const f = sample("pre_commit"); stateMismatch(f); sameNameChain(f); expect(verify(f).responsibility).toBe("isolate_target");
+  const control = sample("pre_commit"); Object.assign(control.pre.observations.table_counts.value!, { cloud_roasts: "defective-value" }); replacePreflight(control);
+  expect(verify(control).responsibility).toBe("rollback_rows");
+});
+it("K178 checks the specified witness", () => {
+  for (const field of ["cloud_commit", "evidence", "version"] as const) {
+    const before = sample("preflight"); Reflect.deleteProperty(before.pre, field); replacePreflight(before);
+    expect(verify(before).responsibility).toBe("isolate_target");
+  }
+  const genuine = sample("preflight"); genuine.pre.observations.table_counts.value!.cloud_roasts = 1; replacePreflight(genuine);
+  expect(verify(genuine)).toMatchObject({ responsibility: "stop_before_copy", stageResidual: false });
+  const f = sample("pre_commit"); stateMismatch(f); Reflect.deleteProperty(f.pre, "cloud_commit"); replacePreflight(f);
+  expect(verify(f).responsibility).toBe("isolate_target");
+});
+it("all loaded envelope bindings and substituted same-identity preflight bytes require isolation", () => {
+  for (const phase of ["pre_put", "post_put", "pre_commit"] as const) for (const field of ["attempt", "target_db", "reconciliation", "baseline", "preflight"] as const) {
+    const f = sample(phase); Object.assign(f.record, { [field]: field === "target_db" ? "OTHER_RECOVERY" : ref(94006) }); envelope(f);
+    expect(verify(f).responsibility).toBe("isolate_target");
+  }
+  for (const phase of ["pre_put", "pre_commit"] as const) {
+    const f = sample(phase); f.inputs = { ...f.inputs, preflight: preflightRecord(f.expectation.preflight, 1) };
+    expect(verify(f).responsibility).toBe("isolate_target");
+  }
+});
+it("independent simultaneous peer conflicts defeat rollback without changing first comparison diagnostics", () => {
+  for (const phase of ["pre_put", "pre_commit"] as const) for (const defect of ["session", "attempt", "extra", "read_only", "commit", "query", "phase"] as const) {
+    const f = sample(phase), i = phases.indexOf(phase); stateMismatch(f);
+    if (defect === "query") f.supplements[i].observations.stage.query = f.states[1].observations.counts.query;
+    else Object.assign(f.supplements[i], { [defect]: defect === "read_only" ? true : defect === "commit" ? {} : defect === "phase" ? "post_put" : ref(94007) });
+    refresh(f); expect(verify(f).responsibility).toBe("isolate_target");
+  }
+});
+
+it("K179 checks the specified witness", () => {
+  for (const phase of ["pre_put", "pre_commit"] as const) for (const mode of ["reordered", "extra"] as const) {
+    const f = sample(phase), i = phases.indexOf(phase); stateMismatch(f);
+    Object.assign(f.supplements[i].observations.stage.value!, { reported_rows: "defective-value" });
+    const { query, status, value } = f.supplements[i].observations.stage;
+    Object.assign(f.supplements[i].observations, { stage: mode === "extra" ? { query, status, value, extra: true } : { status, query, value } });
+    refresh(f); expect(verify(f).responsibility).toBe("isolate_target");
+  }
+});
+it("K180 checks the specified witness", () => {
+  const f = sample("pre_commit"); stateMismatch(f);
+  Object.assign(f.pre.observations.table_counts.value!, { cloud_roasts: "bad-value" }); replacePreflight(f);
+  const raw = JSON.parse(new TextDecoder().decode(f.inputs.preflight)); const { evidence, version, ...rest } = raw;
+  bindPreflightBytes(f, encode({ version, evidence, ...rest }));
+  expect(verify(f).responsibility).toBe("isolate_target");
+});
+it("K181 checks the specified witness", () => {
+  const f = sample("pre_commit"); stateMismatch(f);
+  Object.assign(f.pre.observations.table_counts.value!, { cloud_roasts: "bad-value" });
+  Object.assign(f.pre.observations.context.value!, { extra: true }); replacePreflight(f);
+  expect(verify(f).responsibility).toBe("isolate_target");
+});
+it("only malformed or missing values permit rollback within otherwise confirmed records", () => {
+  for (const phase of ["pre_put", "pre_commit"] as const) for (const kind of ["preflight", "state", "supplement"] as const) {
+    const f = sample(phase), i = phases.indexOf(phase);
+    if (kind === "preflight") { Reflect.deleteProperty(f.pre.observations.table_counts, "value"); replacePreflight(f); }
+    if (kind === "state") { Reflect.deleteProperty(f.states[i].observations.counts, "value"); refresh(f); }
+    if (kind === "supplement") { Reflect.deleteProperty(f.supplements[i].observations.stage, "value"); refresh(f); }
+    expect(verify(f).responsibility).toBe("rollback_rows");
+  }
+});
+
+it("K182 checks the specified witness", () => {
+  for (const phase of ["pre_put", "pre_commit"] as const) {
+    const f = sample(phase), i = phases.indexOf(phase); stateMismatch(f);
+    const { reported_rows, entries } = f.supplements[i].observations.stage.value!;
+    f.supplements[i].observations.stage.value = { entries, reported_rows }; refresh(f);
+    check(f, "retained_roasts_mismatch", "evidence_rejected", { responsibility: "isolate_target" });
+    const malformed = sample(phase); stateMismatch(malformed); Object.assign(malformed.supplements[i].observations.stage.value!, { reported_rows: "bad-value" }); refresh(malformed);
+    expect(verify(malformed).responsibility).toBe("rollback_rows");
+  }
+});
+
+it("K183 checks the specified witness", () => {
+  const f = sample("preflight"); f.pre.observations.table_counts.query = f.pre.observations.stage.query; replacePreflight(f); check(f, "query_reuse");
+});
+for (const [id, executionExtent] of [["K184", "put_possible"], ["K185", "unknown"]] as const) it(id + " checks the specified witness", () => {
+  const f = sample("preflight"); f.expectation = { ...f.expectation, executionExtent }; expect(verify(f).stageResidual).toBe(true);
+});
+it("K186 checks the specified witness", () => {
+  for (const phase of ["preflight", "pre_put", "pre_commit"] as const) {
+    const f = sample(phase); f.inputs = { ...f.inputs, preflight: preflightRecord(f.expectation.preflight, 1) };
+    expect(verify(f)).toMatchObject({ responsibility: "isolate_target", stageResidual: true });
+  }
+});
+it("K187 checks the specified witness", () => {
+  const f = sample("preflight"); f.expectation = { ...f.expectation, continuityDigest: ref(95001) }; expect(verify(f)).toMatchObject({ responsibility: "isolate_target", stageResidual: true });
+});
+for (const [id, field] of [["K188", "attempt"], ["K189", "target_db"], ["K190", "reconciliation"], ["K191", "baseline"], ["K192", "preflight"]] as const) it(id + " checks the specified witness", () => {
+  const f = sample("preflight"); Object.assign(f.record, { [field]: field === "target_db" ? "OTHER_RECOVERY" : ref(95002) }); envelope(f);
+  expect(verify(f)).toMatchObject({ responsibility: "isolate_target", stageResidual: true });
+});
+it("K193 checks the specified witness", () => {
+  const f = sample("preflight"); f.inputs = { ...f.inputs, observations: [...f.inputs.observations, { state: null, supplement: null }] };
+  expect(verify(f)).toMatchObject({ responsibility: "isolate_target", stageResidual: true });
+});
+it("K194 checks the specified witness", () => {
+  const f = sample("preflight"); f.record.phases[0].state = ref(95003); envelope(f);
+  expect(verify(f)).toMatchObject({ responsibility: "isolate_target", stageResidual: true });
+});
+it("K195 checks the specified witness", () => {
+  const f = sample("pre_put"); stateMismatch(f); refresh(f); f.record.phases[1].state = ref(95004); envelope(f);
+  check(f, "observation_digest_mismatch", "evidence_rejected", { stageResidual: true });
+});
+for (const [id, field] of [["K196", "attempt"], ["K197", "target_db"], ["K198", "baseline"], ["K199", "preflight"]] as const) it(id + " checks the specified witness", () => {
+  const f = sample("pre_put"); Object.assign(f.states[1], { [field]: field === "target_db" ? "OTHER_RECOVERY" : ref(95005) }); refresh(f);
+  check(f, "phase_binding_mismatch", "evidence_rejected", { stageResidual: true });
+});
+
+it("K200 checks the specified witness", () => {
+  const f = sample("preflight"); stoppedSource(f); f.inputs = { ...f.inputs, baseline: encode({ substituted: true }) };
+  check(f, "binding_mismatch", "evidence_rejected", { responsibility: "isolate_target", stageResidual: true });
+  const control = sample("preflight"); stoppedSource(control);
+  check(control, "source_discontinuity", "reconciliation_stopped", { responsibility: "stop_before_copy", stageResidual: false });
+});
+
+for (const [id, field] of [["K201", "source_db"], ["K202", "capture"], ["K203", "manifest"]] as const) it(id + " checks the specified witness", () => {
+  for (const phase of ["preflight", "pre_put", "pre_commit"] as const) {
+    const f = sample(phase); Object.assign(f.pre.observations.table_counts.value!, { cloud_roasts: "bad-value" });
+    Object.assign(f.pre, { [field]: field === "source_db" ? "OTHER_SOURCE" : ref(96001) }); replacePreflight(f);
+    check(f, "schema", "evidence_rejected", { responsibility: "isolate_target" });
+    const control = sample(phase); Object.assign(control.pre.observations.table_counts.value!, { cloud_roasts: "bad-value" }); replacePreflight(control);
+    expect(verify(control).responsibility).toBe(phase === "preflight" ? "stop_before_copy" : "rollback_rows");
+  }
+});
+
+it("K204 checks the specified witness", () => {
+  const f = sample("preflight"); f.record.phases = []; refresh(f);
+  check(f, "phase_order", "evidence_rejected", { responsibility: "isolate_target", stageResidual: true });
+  const control = sample("preflight"); control.pre.observations.table_counts.value!.cloud_roasts = 1; replacePreflight(control);
+  check(control, "nonempty_table", "evidence_rejected", { responsibility: "stop_before_copy", stageResidual: false });
 });
