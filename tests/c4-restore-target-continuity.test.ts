@@ -389,14 +389,23 @@ it("K11 checks the specified witness", () => {
   expect(verify(f)).toMatchObject({ responsibility: "rollback_rows", stageResidual: false, reason: "retained_roasts_mismatch" });
 });
 it("K69 checks the specified witness", () => {
+  const aligned = sample("preflight"); aligned.inputs = { ...aligned.inputs, continuity: new Uint8Array() };
+  aligned.expectation = { ...aligned.expectation, continuityDigest: hash(aligned.inputs.continuity) };
+  expect(verify(aligned)).toMatchObject({ reason: "schema", responsibility: "isolate_target", stageResidual: true });
   const f = sample("preflight"); f.inputs = { ...f.inputs, continuity: new Uint8Array() };
   expect(verify(f)).toMatchObject({ responsibility: "isolate_target", stageResidual: true });
 });
 it("K70 checks the specified witness", () => {
+  const isolated = sample("preflight"); Object.assign(isolated.expectation, { executionExtent: "invalid-extent" });
+  expect(verify(isolated)).toMatchObject({ reason: "schema", responsibility: "isolate_target", stageResidual: true });
+  matched(sample("preflight"));
   const f = sample("preflight"); f.expectation = { ...f.expectation, continuityDigest: "bad-ref" };
   expect(verify(f)).toMatchObject({ responsibility: "isolate_target", stageResidual: true });
 });
 it("K71 checks the specified witness", () => {
+  const aligned = sample("preflight"); aligned.inputs = { ...aligned.inputs, continuity: new Uint8Array([...aligned.inputs.continuity, 10]) };
+  aligned.expectation = { ...aligned.expectation, continuityDigest: hash(aligned.inputs.continuity) };
+  expect(verify(aligned)).toMatchObject({ reason: "not_canonical", responsibility: "isolate_target", stageResidual: true });
   const f = sample("preflight"); f.inputs = { ...f.inputs, continuity: new Uint8Array([...f.inputs.continuity, 10]) };
   expect(verify(f)).toMatchObject({ responsibility: "isolate_target", stageResidual: true });
 });
@@ -434,6 +443,10 @@ it("K79 checks the specified witness", () => {
   expect(verify(f)).toMatchObject({ responsibility: "isolate_target", reason: "phase_order" });
 });
 it("K80 checks the specified witness", () => {
+  const complete = sample("preflight"), state = canonical(complete.states[1]);
+  complete.inputs = { ...complete.inputs, observations: [{ state, supplement: null }] };
+  complete.record.phases[0].state = hash(state); envelope(complete);
+  expect(verify(complete)).toMatchObject({ reason: "observation_forbidden", responsibility: "isolate_target", stageResidual: true });
   const f = sample("preflight"); f.inputs = { ...f.inputs, observations: [{ state: encode({ phase: "pre_put" }), supplement: null }] };
   f.record.phases[0].state = hash(f.inputs.observations[0].state!); envelope(f);
   expect(verify(f)).toMatchObject({ responsibility: "isolate_target", reason: "observation_forbidden" });
@@ -570,6 +583,18 @@ it("K105 checks the specified witness", () => {
   expect(verify(f)).toMatchObject({ responsibility: "isolate_target", stageResidual: true });
 });
 it("K106 checks the specified witness", () => {
+  const comparison = sample("pre_put"), comparisonSlots = [...comparison.inputs.observations];
+  const nestedValue = '{"x":'.repeat(15000) + 'null' + '}'.repeat(15000);
+  const original = new TextDecoder().decode(comparisonSlots[1].supplement!);
+  const nestedRecord = original.replace('"reported_rows":0', '"reported_rows":' + nestedValue);
+  expect(nestedRecord).not.toBe(original);
+  const nestedBytes = new TextEncoder().encode(nestedRecord);
+  comparisonSlots[1] = { ...comparisonSlots[1], supplement: nestedBytes };
+  comparison.inputs = { ...comparison.inputs, observations: comparisonSlots };
+  comparison.record.phases[1].supplement = hash(nestedBytes); envelope(comparison);
+  expect(verify(comparison)).toMatchObject({ reason: "schema", responsibility: "isolate_target", stageResidual: true });
+  const ordinary = sample("pre_put"); Object.assign(ordinary.supplements[1].observations.stage.value!, { reported_rows: "malformed-comparison-value" }); refresh(ordinary);
+  expect(verify(ordinary)).toMatchObject({ reason: "schema", responsibility: "rollback_rows", stageResidual: true });
   const f = sample("pre_put"), slots = [...f.inputs.observations];
   const deep = '{"x":'.repeat(15000) + 'null' + '}'.repeat(15000);
   const bytes = new TextEncoder().encode('{"deep":' + deep + ',' + new TextDecoder().decode(slots[1].supplement!).slice(1));
@@ -582,9 +607,13 @@ it("K106 checks the specified witness", () => {
 it("K107 checks the specified witness", () => {
   const f = sample("preflight");
   for (const lastPhase of ["pre_put", "post_put", "pre_commit"] as const) {
+    matched(sample(lastPhase));
     f.expectation = { ...f.expectation, lastPhase };
-    expect(verify(f)).toMatchObject({ reason: "phase_order", responsibility: "isolate_target" });
+    expect(verify(f)).toMatchObject({ reason: "phase_order", responsibility: "isolate_target", stageResidual: true });
   }
+  const finalClaim = sample("preflight"); finalClaim.expectation = { ...finalClaim.expectation, lastPhase: "post_restore" };
+  expect(verify(finalClaim)).toMatchObject({ reason: "phase_order", responsibility: "isolate_target", stageResidual: true });
+  matched(sample("post_restore"));
 });
 it("K108 checks the specified witness", () => {
   const f = sample("preflight");
