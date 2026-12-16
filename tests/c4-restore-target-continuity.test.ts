@@ -1186,6 +1186,14 @@ for (const [id, reason] of [["K139", "not_canonical"], ["K140", "schema"], ["K14
   const f = ambiguityFixture(reason);
   expect(preflightProducer.verifyTargetPreflight(f.inputs.preflight, f.expectation.preflight)).toMatchObject({ verdict: "evidence_rejected", reason });
   expect(verify(f)).toMatchObject({ outcome: "evidence_rejected", stageResidual: true, responsibility: ["schema", "not_canonical", "binding_mismatch", "wrong_context"].includes(reason) ? "isolate_target" : "stop_before_copy", keepWritersDisconnected: true });
+  if (["binding_mismatch", "observation_binding", "wrong_context"].includes(reason)) for (const mixedFault of ["write_identity", "missing_context", "comparison"] as const) {
+    const mixed = ambiguityFixture(reason);
+    if (mixedFault === "write_identity") Object.assign(mixed.pre, { session: ref(98001) });
+    if (mixedFault === "missing_context") { mixed.pre.observations.context.status = "unobserved"; mixed.pre.observations.context.value = null; }
+    if (mixedFault === "comparison") Object.assign(mixed.pre.observations.table_counts.value!, { cloud_roasts: "bad-value" });
+    replacePreflight(mixed);
+    expect(verify(mixed)).toMatchObject({ stageResidual: true, keepWritersDisconnected: true, responsibility: mixedFault === "comparison" && reason === "observation_binding" ? "stop_before_copy" : "isolate_target" });
+  }
 });
 it("K145 checks the specified witness", () => {
   const phase = sample("pre_put"); matched(phase);

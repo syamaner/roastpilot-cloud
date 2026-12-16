@@ -205,7 +205,9 @@ function verify(inputs: TargetContinuityInputs, expected: TargetContinuityExpect
     chain?.phases.some(p => p.commit !== null || p.read_only); // K03 K138
   const preStage = z.object({ observations: z.object({ stage: z.object({ status: z.literal("observed"), value: integer }) }) }).safeParse(decode(inputs.preflight));
   const admission = verifyTargetPreflight(inputs.preflight, expected.preflight);
-  const preflightAmbiguous = admission.verdict === "evidence_rejected" && ["schema", "not_canonical", "binding_mismatch", "observation_binding", "observation_contradiction", "wrong_context"].includes(admission.reason); // K108 K139 K140 K141 K142 K143 K144
+  // Binding/context rejection is covered by scope or write identity; canonical query
+  // rejection reaches the duplicate scan unless an earlier malformed operand already retains exposure.
+  const preflightAmbiguous = admission.verdict === "evidence_rejected" && ["schema", "not_canonical", "observation_contradiction"].includes(admission.reason); // K108 K139 K140 K143
   const independentConflict = [[expected.preflight.source_db, expected.reconciliation.sourceDb], [expected.preflight.capture, expected.reconciliation.capture], [expected.preflight.manifest, expected.reconciliation.manifest], [expected.preflight.attempt, expected.reconciliation.attempt]].some(([a, b]) => a !== b); // K218 K219 K220 K221
   const reconciled = reconcile(inputs.capture, inputs.manifest, inputs.graph, inputs.reconciliation, expected.reconciliation);
   const baselineProof = reconciled.eligible ? deriveBaseline(reconciled) : undefined;
@@ -220,7 +222,7 @@ function verify(inputs: TargetContinuityInputs, expected: TargetContinuityExpect
     return observed.success && writeExpected.success && observed.data.session === writeExpected.data.session && observed.data.transaction === writeExpected.data.transaction;
   };
   const preflightScope = z.object({ attempt: ref, target_db: text, observations: z.object({ context: z.object({ query: ref, status: z.literal("observed"), value: z.object({ database: text, schema: text, owner_role: text }) }) }) }).safeParse(decode(inputs.preflight));
-  const preflightScopeConflict = !preflightScope.success || preflightScope.data.attempt !== expected.preflight.attempt || preflightScope.data.target_db !== expected.preflight.target_db || preflightScope.data.observations.context.value.database !== expected.preflight.target_db || (writeExpected.success && sameWrite(decode(inputs.preflight)) && admission.verdict === "evidence_rejected" && ["binding_mismatch", "wrong_context"].includes(admission.reason)); // K147 K222 K223 K224 K250
+  const preflightScopeConflict = !preflightScope.success || preflightScope.data.attempt !== expected.preflight.attempt || preflightScope.data.target_db !== expected.preflight.target_db || preflightScope.data.observations.context.value.database !== expected.preflight.target_db || (writeExpected.success && sameWrite(decode(inputs.preflight)) && admission.verdict === "evidence_rejected" && ["binding_mismatch", "wrong_context"].includes(admission.reason)); // K147 K222 K223 K224 K250 K141 K144
   // Final-prefix absence is already covered by the independent post-commit claim.
   const requiredPrefixMissing = expected.lastPhase !== "post_restore" && chain !== undefined && chain.phases.length < phases.indexOf(expected.lastPhase) + 1; // K151
   const invalidWriteIdentity = !writeExpected.success; // K127
@@ -329,7 +331,7 @@ function verify(inputs: TargetContinuityInputs, expected: TargetContinuityExpect
     phase, check, outcome, reason,
     responsibility: outcome === "target_continuity_structurally_matched" ? "keep_writers_disconnected" // K09
       : committed || integrityConflict || preflightIdentityAmbiguous || preflightScopeConflict || !headerOrder || !contextConfirmed || (!loaded && !comparisonStructureConfirmed) || requiredPrefixMissing ? "isolate_target" : loaded ? confirmedOpen && comparisonReasons.includes(reason) ? "rollback_rows" : "isolate_target" : "stop_before_copy", // K10 K11 K146 K173 K166 K167 K178 K152 K153 K204
-    stageResidual: stageResidual || crossQueryReuse || countContradiction || ordinalContradiction || phaseContradiction || extentContradiction, // K242 K246 K247 K248 K249
+    stageResidual: stageResidual || crossQueryReuse || countContradiction || ordinalContradiction || phaseContradiction || extentContradiction, // K242 K246 K247 K248 K249 K142
     keepWritersDisconnected: true, outstanding: corroborations, // K125
   });
   const fail = (reason: Reason, phase: ContinuityPhase = "preflight", outcome: Outcome = "evidence_rejected") => finish(phase, "continuity", outcome, reason);
