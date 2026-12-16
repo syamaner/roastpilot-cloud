@@ -594,7 +594,24 @@ it("K106 checks the specified witness", () => {
   comparison.record.phases[1].supplement = hash(nestedBytes); envelope(comparison);
   expect(verify(comparison)).toMatchObject({ reason: "schema", responsibility: "isolate_target", stageResidual: true });
   const ordinary = sample("pre_put"); Object.assign(ordinary.supplements[1].observations.stage.value!, { reported_rows: "malformed-comparison-value" }); refresh(ordinary);
-  expect(verify(ordinary)).toMatchObject({ reason: "schema", responsibility: "rollback_rows", stageResidual: true });
+  const ordinaryResult = verify(ordinary);
+  expect(ordinaryResult).toMatchObject({ reason: "schema", responsibility: "rollback_rows", stageResidual: true });
+  const supplementText = new TextDecoder().decode(ordinary.inputs.observations[1].supplement!);
+  const canonicalSupplement = producer.baselineBytes;
+  let encodingExceptionObserved = false;
+  const encoder = vi.spyOn(producer, "baselineBytes").mockImplementation(value => {
+    if (JSON.stringify(value) + "\n" === supplementText) {
+      encodingExceptionObserved = true;
+      encoder.mockRestore();
+      throw Error("LOCAL_CANONICAL_ENCODING_EXCEPTION");
+    }
+    return canonicalSupplement(value);
+  });
+  try {
+    expect(verify(ordinary)).toMatchObject({ reason: ordinaryResult.reason, responsibility: "isolate_target", stageResidual: true });
+    expect(encodingExceptionObserved).toBe(true);
+  } finally { encoder.mockRestore(); }
+  expect(verify(ordinary)).toEqual(ordinaryResult);
   const f = sample("pre_put"), slots = [...f.inputs.observations];
   const deep = '{"x":'.repeat(15000) + 'null' + '}'.repeat(15000);
   const bytes = new TextEncoder().encode('{"deep":' + deep + ',' + new TextDecoder().decode(slots[1].supplement!).slice(1));
