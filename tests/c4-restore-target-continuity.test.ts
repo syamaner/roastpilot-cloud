@@ -1478,3 +1478,126 @@ it("K204 checks the specified witness", () => {
   const control = sample("preflight"); control.pre.observations.table_counts.value!.cloud_roasts = 1; replacePreflight(control);
   check(control, "nonempty_table", "evidence_rejected", { responsibility: "stop_before_copy", stageResidual: false });
 });
+
+const reverseKeys = (value: object) => Object.fromEntries(Object.entries(value).reverse());
+const malformedCounts = (f: Sample) => { Object.assign(f.states[1].observations.counts.value!, { cloud_roasts: "bad-value" }); };
+it("K205 checks the specified witness", () => {
+  const f = sample("pre_put"); malformedCounts(f);
+  Object.assign(f.states[1].observations.retained_roasts, { value: { read_only: true } }); refresh(f);
+  expect(verify(f).responsibility).toBe("isolate_target");
+  const control = sample("pre_put"); malformedCounts(control); refresh(control); expect(verify(control).responsibility).toBe("rollback_rows");
+});
+it("K206 checks the specified witness", () => {
+  const f = sample("pre_put"); malformedCounts(f);
+  Object.assign(f.states[1].observations.counts.value!, { roast_telemetry: { commit: true } }); refresh(f);
+  expect(verify(f).responsibility).toBe("isolate_target");
+});
+it("K207 checks the specified witness", () => {
+  const f = sample("pre_put"); malformedCounts(f);
+  f.states[1].observations.retained_roasts.value![0] = reverseKeys(f.states[1].observations.retained_roasts.value![0]) as ReturnType<typeof independentRows>["retained_roasts"][number]; refresh(f);
+  expect(verify(f).responsibility).toBe("isolate_target");
+});
+it("K208 checks the specified witness", () => {
+  const f = sample("pre_commit"); stateMismatch(f);
+  Object.assign(f.supplements[3].observations.stage.value!, { reported_rows: "bad-value" });
+  f.supplements[3].observations.stage.value!.entries[0] = reverseKeys(f.supplements[3].observations.stage.value!.entries[0]) as ReturnType<typeof artifact>; refresh(f);
+  expect(verify(f).responsibility).toBe("isolate_target");
+});
+it("K209 checks the specified witness", () => {
+  const f = sample("pre_put"); f.pre.observations.table_counts.value!.cloud_roasts = 1;
+  f.states[1].observations.counts.value = reverseKeys(f.states[1].observations.counts.value!) as ReturnType<typeof independentRows>["counts"];
+  replacePreflight(f); check(f, "nonempty_table", "evidence_rejected", { responsibility: "isolate_target" });
+});
+it("K210 checks the specified witness", () => {
+  const f = sample("preflight"); Object.assign(f.pre.observations.table_counts.value!, { cloud_roasts: "bad-value" });
+  f.pre.observations.coordination.value![0] = reverseKeys(f.pre.observations.coordination.value![0]) as { lock_name: string; write_seq: number };
+  replacePreflight(f); check(f, "schema", "evidence_rejected", { responsibility: "isolate_target" });
+});
+for (const [id, field] of [["K211", "schema"], ["K212", "owner_role"]] as const) it(id + " checks the specified witness", () => {
+  const f = sample("pre_put"); Object.assign(f.pre.observations.table_counts.value!, { cloud_roasts: "bad-value" });
+  f.pre.observations.context.value![field] = "OTHER"; replacePreflight(f);
+  check(f, "schema", "evidence_rejected", { responsibility: "isolate_target" });
+});
+it("K213 checks the specified witness", () => {
+  const f = sample("preflight");
+  const { evidence, version, ...rest } = f.record;
+  const bytes = encode({ version, evidence, ...rest });
+  f.inputs = { ...f.inputs, continuity: bytes }; f.expectation = { ...f.expectation, continuityDigest: hash(bytes) };
+  expect(verify(f)).toMatchObject({ responsibility: "isolate_target", stageResidual: true });
+});
+it("nested comparison shapes remain closed behind competing failures at every depth", () => {
+  for (const mutate of [
+    (f: Sample) => { f.pre.observations.table_counts.value = reverseKeys(f.pre.observations.table_counts.value!) as typeof f.pre.observations.table_counts.value; Object.assign(f.supplements[1].observations.stage.value!, { reported_rows: "bad-value" }); },
+    (f: Sample) => { const v = f.supplements[1].observations.stage.value!; Object.assign(v, { reported_rows: "bad-value" }); f.supplements[1].observations.stage.value = reverseKeys(v) as typeof v; },
+    (f: Sample) => { Object.assign(f.pre.observations, { read_only: true }); },
+    (f: Sample) => { Object.assign(f.pre.observations.table_counts, { commit: true }); },
+    (f: Sample) => { Object.assign(f.states[1].observations.tombstones.value![0], { read_only: true }); },
+    (f: Sample) => { Object.assign(f.states[1].observations.revisions.value![0], { commit: {} }); },
+  ]) {
+    const f = sample("pre_put"); malformedCounts(f); mutate(f); replacePreflight(f);
+    expect(verify(f)).toMatchObject({ responsibility: "isolate_target", stageResidual: true });
+  }
+  const control = sample("pre_put"); malformedCounts(control); refresh(control);
+  expect(verify(control)).toMatchObject({ responsibility: "rollback_rows", stageResidual: true });
+});
+it("K214 checks the specified witness", () => {
+  for (const phase of ["preflight", "pre_put", "pre_commit"] as const) {
+    const f = sample(phase);
+    const spy = vi.spyOn(producer, "deriveBaseline").mockReturnValue({ verdict: { verdict: "evidence_incomplete", reason: "unmatched_stage_file" } });
+    try { check(f, "unmatched_stage_file", "evidence_incomplete", { responsibility: "isolate_target", stageResidual: true }); } finally { spy.mockRestore(); }
+    const control = sample(phase); matched(control);
+  }
+});
+it("comma-containing keys cannot alias closed nested fields behind malformed comparisons", () => {
+  const f = sample("pre_put"); malformedCounts(f);
+  Object.assign(f.supplements[1].observations.stage, { value: { "reported_rows,entries": 0 } }); refresh(f);
+  expect(verify(f)).toMatchObject({ responsibility: "isolate_target", stageResidual: true });
+  const control = sample("pre_put"); malformedCounts(control); refresh(control);
+  expect(verify(control).responsibility).toBe("rollback_rows");
+});
+it("real precommit comparison failures retain rollback and stage residual", () => {
+  const cases: [string, (f: Sample) => void][] = [
+    ["tombstones_mismatch", f => { f.states[3].observations.tombstones.value![0].deletion_write_seq = 99; }],
+    ["revisions_mismatch", f => { f.states[3].observations.revisions.value![0].accepted_revision = 99; }],
+    ["counts_mismatch", f => { f.states[3].observations.counts.value!.cloud_roasts = 99; }],
+    ["stage_duplicate", f => { f.supplements[3].observations.stage.value!.entries.push(artifact()); f.supplements[3].observations.stage.value!.reported_rows = 2; }],
+    ["stage_tombstoned", f => { f.supplements[3].observations.stage.value!.entries[0].run_key = "synthetic-key-B"; }],
+    ["stage_unexpected", f => { f.supplements[3].observations.stage.value!.entries[0].run_key = "foreign-key"; }],
+    ["stage_facts_mismatch", f => { f.supplements[3].observations.stage.value!.entries[0].bytes = 99; }],
+    ["coordination_invalid", f => { f.supplements[3].observations.coordination!.value![0].lock_name = "other"; }],
+    ["coordination_below_floor", f => { f.supplements[3].observations.coordination!.value![0].write_seq = 0; }],
+    ["quality_nonzero", f => { f.supplements[3].observations.quality!.value = 1; }],
+    ["wrong_coordination", f => { f.pre.observations.coordination.value![0].lock_name = "other"; }],
+    ["nonempty_stage", f => { f.pre.observations.stage.value = 1; }],
+  ];
+  for (const [reason, mutate] of cases) {
+    const f = sample("pre_commit"); mutate(f); replacePreflight(f);
+    check(f, reason, "evidence_rejected", { responsibility: "rollback_rows", stageResidual: true });
+  }
+});
+it("preflight and peer postcommit claims cannot hide behind malformed comparison values", () => {
+  for (const phase of ["preflight", "pre_put", "pre_commit"] as const) for (const claim of ["read_only", "commit"] as const) for (const depth of ["envelope", "item", "array"] as const) {
+    const f = sample(phase); Object.assign(f.pre.observations.table_counts.value!, { cloud_roasts: "bad-value" });
+    const target = depth === "envelope" ? f.pre.observations : depth === "item" ? f.pre.observations.coordination : f.pre.observations.coordination.value![0];
+    Object.assign(target, { [claim]: claim === "read_only" ? true : {} }); replacePreflight(f);
+    expect(verify(f)).toMatchObject({ responsibility: "isolate_target", stageResidual: true });
+    const control = sample(phase); Object.assign(control.pre.observations.table_counts.value!, { cloud_roasts: "bad-value" }); replacePreflight(control);
+    expect(verify(control).responsibility).toBe(phase === "preflight" ? "stop_before_copy" : "rollback_rows");
+  }
+  const f = sample("pre_commit"); stateMismatch(f);
+  Object.assign(f.supplements[3].observations.stage.value!, { reported_rows: "bad-value" });
+  f.supplements[3].observations.coordination!.value![0] = reverseKeys(f.supplements[3].observations.coordination!.value![0]) as { lock_name: string; write_seq: number }; refresh(f);
+  expect(verify(f)).toMatchObject({ responsibility: "isolate_target", stageResidual: true });
+});
+it("derived baseline defects preserve isolation independently of their diagnostic", () => {
+  const f = sample("preflight"); f.f.g.stage_files.push({ run_key: "foreign-key", name: "extra.json", bytes: 1, sha256: ref(42) });
+  f.inputs = { ...f.inputs, graph: canonical(f.f.g) }; f.expectation = { ...f.expectation, reconciliation: expected(f.f) };
+  check(f, "unmatched_stage_file", "evidence_incomplete", { responsibility: "isolate_target", stageResidual: true });
+  for (const defect of ["bytes", "digest", "length", "content"] as const) {
+    const f = sample("preflight");
+    const proof = { verdict: { verdict: "baseline_derived" as const, baseline: defect === "digest" ? ref(45) : f.expectation.baselineDigest }, bytes: defect === "bytes" ? undefined : defect === "length" ? f.inputs.baseline.slice(0, -1) : f.inputs.baseline.slice() };
+    if (defect === "content") proof.bytes![0] = 0x20;
+    const spy = vi.spyOn(producer, "deriveBaseline").mockReturnValue(proof);
+    try { expect(verify(f)).toMatchObject({ responsibility: "isolate_target", stageResidual: true }); } finally { spy.mockRestore(); }
+  }
+});
