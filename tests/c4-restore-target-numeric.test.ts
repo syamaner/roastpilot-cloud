@@ -30,7 +30,7 @@ function independentRows() {
   };
 }
 
-type Mode = "default" | "empty" | "split" | "withdrawn" | "anchors" | "four";
+type Mode = "default" | "empty" | "split" | "withdrawn" | "anchors" | "four" | "decimal" | "partial" | "heterogeneous";
 function source(temps: readonly string[], mode: Mode) {
   const f = fixture();
   if (mode === "four") {
@@ -60,6 +60,22 @@ function source(temps: readonly string[], mode: Mode) {
     f.u.presence.rows.forEach(p => { if (p.present !== "010000") p.present = "111111"; });
     f.g.reviews.push({ roast_id: "A", score: 5 });
     f.u.counts[3].rows = 4; f.u.exports[3].files[0].rows = 4;
+  }
+  if (mode === "decimal") {
+    for (const r of f.g.roasts.filter(r => r.id !== "B")) for (const i of [4, 5]) Object.assign(r.paths[i], { state: "number", text: r.id === "A" ? "0.1" : "0.2" });
+    for (const i of [4, 5]) f.u.profiles[0].paths[i].count = 2;
+    for (const p of f.u.presence.rows) if (p.present !== "010000") p.present = "100111";
+  }
+  if (mode === "partial") f.g.roasts[0].contributed_to_learning = false;
+  if (mode === "heterogeneous") {
+    const a = f.g.roasts[0], c = f.g.roasts[2];
+    Object.assign(a.paths[1], { state: "string", text: "1970-01-01T00:00:00.001Z" });
+    Object.assign(a.paths[2], { state: "string", text: "1970-01-01T00:00:01Z" });
+    Object.assign(a.paths[3], { state: "absent", text: null });
+    Object.assign(a.paths[4], { state: "number", text: "0.1" });
+    Object.assign(c.paths[5], { state: "number", text: "0.2" });
+    f.u.profiles[0].paths.forEach((p, i) => { p.count = [2, 2, 1, 1, 1, 1][i]; });
+    f.u.presence.rows.forEach(p => { if (p.row === frame("A")) p.present = "111010"; if (p.row === frame("C")) p.present = "100101"; });
   }
   if (mode === "empty") for (const r of f.g.roasts) r.bean_origin = null as unknown as string;
   if (mode === "split") { f.g.roasts[0].bean_origin = '"|x'; f.g.roasts[2].bean_origin = "0|x"; }
@@ -141,7 +157,7 @@ function sample(last: ContinuityPhase = "post_restore", readTransaction: string 
     session: phase === "post_restore" ? expectation.readSession : preflight.session,
     transaction: phase === "post_restore" ? readTransaction : preflight.transaction,
     observations: {
-      retained_roasts: observed(2000 + i * 100, [...independentRows().retained_roasts, ...(mode === "four" ? ["D", "E"].map(id => ({ ...independentRows().retained_roasts[1], id, idempotency_key: "synthetic-key-" + id, public_slug: "synthetic-slug-" + id, operator_rating: 3 })) : [])].map(r => ({ ...r, contributed_to_learning: mode !== "withdrawn" }))),
+      retained_roasts: observed(2000 + i * 100, [...independentRows().retained_roasts, ...(mode === "four" ? ["D", "E"].map(id => ({ ...independentRows().retained_roasts[1], id, idempotency_key: "synthetic-key-" + id, public_slug: "synthetic-slug-" + id, operator_rating: 3 })) : [])].map(r => ({ ...r, contributed_to_learning: mode !== "withdrawn" && !(mode === "partial" && r.id === "A") }))),
       tombstones: observed(2001 + i * 100, independentRows().tombstones),
       revisions: observed(2002 + i * 100, [...independentRows().revisions, ...(mode === "four" ? ["D", "E"].flatMap(id => independentRows().revisions.filter(r => r.cloud_roast_id === "C").map(r => ({ ...r, cloud_roast_id: id }))) : [])]),
       counts: observed(2003 + i * 100, { ...independentRows().counts, ...(mode === "four" ? { cloud_roasts: 4, roast_telemetry: 4, tasting_reviews: 4, cloud_roast_field_revisions: 12 } : {}), tasting_reviews: mode === "anchors" ? 3 : mode === "four" ? 4 : 2 }),
@@ -158,6 +174,14 @@ function sample(last: ContinuityPhase = "post_restore", readTransaction: string 
     if (mode === "anchors") {
       v.profiles.value!.profiles[0].paths.forEach(p => { p.count = 2; });
       v.presence.value!.rows.forEach(p => { p.present = "111111"; });
+    }
+    if (mode === "decimal") {
+      for (const i of [4, 5]) v.profiles.value!.profiles[0].paths[i].count = 2;
+      for (const p of v.presence.value!.rows) p.present = "100111";
+    }
+    if (mode === "heterogeneous") {
+      v.profiles.value!.profiles[0].paths.forEach((p, i) => { p.count = [2, 1, 1, 1, 1, 1][i]; });
+      v.presence.value!.rows.forEach(p => { p.present = p.row === frame("A") ? "111010" : "100101"; });
     }
     const selected = phase === "pre_commit" ? { stage: v.stage, coordination: v.coordination, quality: v.quality }
       : phase === "post_restore" ? { stage: v.stage, profiles: v.profiles, presence: v.presence, orphans: v.orphans, stale_ip_hashes: v.stale_ip_hashes, quality: v.quality }
@@ -307,8 +331,12 @@ it("rejects malformed UTF8 duplicate keys omitted cells and unpaired surrogates"
   expect(c.run(new TextEncoder().encode(literal.replace('"version":1', '"version":1,"version":1'))).reason).toBe("not_canonical");
   Object.assign(c.record.observations.reference_summaries.value![0], { bean_origin: "\ud800" });
   expect(c.run().reason).toBe("schema");
+  Object.assign(c.record.observations.reference_summaries.value![0], { bean_origin: "synthetic-origin" });
+  const crossed = { numericDigest: ref(55555), query: ref(12000) };
+  expect(c.run(undefined, crossed).reason).toBe("numeric_digest_mismatch");
   delete (c.record.observations.reference_summaries.value![0] as Record<string, unknown>).avg_rating;
   expect(c.run().reason).toBe("schema");
+  expect(c.run(undefined, crossed).reason).toBe("schema");
 });
 it("accepts signed zeros and rejects nearest nonzero neighbours", () => {
   const c = numericCase(sample("post_restore", null, ["0", "0"]));
@@ -518,8 +546,12 @@ it("rejects each isolated incorrect metric with a paired populated control", () 
 });
 it("rejects omitted metric independently of malformed keys", () => {
   const c = numericCase(); expect(c.run().outcome).toBe("target_numeric_matched");
+  Object.assign(c.record.observations.reference_summaries.value![0], { bean_origin: "synthetic-origin" });
+  const crossed = { numericDigest: ref(55555), query: ref(12000) };
+  expect(c.run(undefined, crossed).reason).toBe("numeric_digest_mismatch");
   delete (c.record.observations.reference_summaries.value![0] as Record<string, unknown>).avg_rating;
   expect(c.run().reason).toBe("schema");
+  expect(c.run(undefined, crossed).reason).toBe("schema");
 });
 it("rejects unknown row field and swapped origin-level tuple with paired controls", () => {
   const c = numericCase(); expect(c.run().outcome).toBe("target_numeric_matched");
@@ -591,4 +623,88 @@ it("preserves complete predecessor outstanding duties on snapshot failure", () =
   const actual = verifyTargetNumeric(throwing, c.f.expectation, null, null);
   expect(actual).toEqual({ ...verify(c.f), phase: "preflight", check: "continuity", reason: "upstream_rejected", outcome: "evidence_rejected", responsibility: "isolate_target", stageResidual: true });
   expect(JSON.stringify(actual)).not.toContain("private-baseline-accessor");
+});
+it("requires null-valued cells and null transaction to remain explicit", () => {
+  const c = numericCase(); expect(c.record.transaction).toBeNull(); expect(c.run().outcome).toBe("target_numeric_matched");
+  delete (c.record.observations.reference_summaries.value![0] as Record<string, unknown>).first_crack_temp_avg_c;
+  expect(c.run().reason).toBe("schema");
+  const t = numericCase(); delete (t.record as unknown as Record<string, unknown>).transaction;
+  expect(t.run().reason).toBe("schema");
+});
+it("requires every root observation and row key on otherwise valid records", () => {
+  const prototype = numericCase().record;
+  for (const field of Object.keys(prototype)) { const c = numericCase(); delete (c.record as unknown as Record<string, unknown>)[field]; expect(c.run(undefined, { numericDigest: ref(55555), query: ref(12000) }).reason).toBe("schema"); }
+  for (const field of Object.keys(prototype.observations)) { const c = numericCase(); delete (c.record.observations as unknown as Record<string, unknown>)[field]; expect(c.run(undefined, { numericDigest: ref(55555), query: ref(12000) }).reason).toBe("schema"); }
+  for (const field of Object.keys(prototype.observations.reference_summaries)) { const c = numericCase(); delete (c.record.observations.reference_summaries as unknown as Record<string, unknown>)[field]; expect(c.run(undefined, { numericDigest: ref(55555), query: ref(12000) }).reason).toBe("schema"); }
+  for (const field of Object.keys(prototype.observations.reference_summaries.value![0])) { const c = numericCase(); delete (c.record.observations.reference_summaries.value![0] as Record<string, unknown>)[field]; expect(c.run(undefined, { numericDigest: ref(55555), query: ref(12000) }).reason).toBe("schema"); }
+});
+it("rejects swapping unequal roast and review counts", () => {
+  const c = numericCase(sample("post_restore", null, ["160", "160.1"], ref(9900), "anchors"));
+  Object.assign(c.record.observations.reference_summaries.value![0], { review_count: 3, avg_rating: "3.6666666666666665", first_crack_temp_avg_c: "160.05", first_crack_temp_stddev_c: "0.07071067811865073", first_crack_time_avg_s: "1.233", development_percent_avg: "25", total_time_avg_s: "600" });
+  expect(c.run().outcome).toBe("target_numeric_matched");
+  Object.assign(c.record.observations.reference_summaries.value![0], { roast_count: 3, review_count: 2 }); expect(c.run().reason).toBe("counts_mismatch");
+});
+it("rejects permuted object key order with correct digest and newline", () => {
+  const c = numericCase(); expect(c.run().outcome).toBe("target_numeric_matched");
+  const { evidence, ...rest } = c.record;
+  const bytes = new TextEncoder().encode(JSON.stringify({ ...rest, evidence }) + "\n");
+  expect(c.run(bytes, { numericDigest: hash(bytes), query: ref(12000) }).reason).toBe("not_canonical");
+});
+it("strengthens confirmed rollback duties for every conflicting numeric claim", () => {
+  for (const [phase, i, residual] of [["pre_put", 1, false], ["pre_commit", 3, true]] as const) {
+    const f = sample(phase); f.states[i].observations.retained_roasts.value![0].operator_rating = 4; refresh(f);
+    const original = verify(f);
+    expect(original).toMatchObject({ reason: "retained_roasts_mismatch", responsibility: "rollback_rows", stageResidual: residual });
+    expect(verifyTargetNumeric(f.inputs, f.expectation, null, null)).toEqual(original);
+    const bytes = producer.baselineBytes(numericCase(f).record), pins = { numericDigest: hash(bytes), query: ref(12000) };
+    for (const [numeric, independent] of [[bytes, null], [null, pins], [bytes, pins]] as const) {
+      expect(verifyTargetNumeric(f.inputs, f.expectation, numeric, independent)).toEqual({ ...original, responsibility: "isolate_target", stageResidual: true });
+    }
+  }
+});
+it("rounds decimal process operands with exact midpoint parity", () => {
+  const c = numericCase(sample("post_restore", null, ["160", "160.1"], ref(9900), "decimal"));
+  Object.assign(c.record.observations.reference_summaries.value![0], { development_percent_avg: "0.15000000000000002", total_time_avg_s: "0.15000000000000002" });
+  expect(c.run().outcome).toBe("target_numeric_matched");
+  // The exact float operands' mean is a midpoint; the upper candidate has even significand.
+  const a = exactTest(0.1), b = exactTest(0.2), lower = exactTest(0.15), upper = exactTest(0.15000000000000002);
+  const meanN = a.numerator * b.denominator + b.numerator * a.denominator, meanD = BigInt(2) * a.denominator * b.denominator;
+  const boundaryN = lower.numerator * upper.denominator + upper.numerator * lower.denominator, boundaryD = BigInt(2) * lower.denominator * upper.denominator;
+  expect(meanN * boundaryD).toBe(boundaryN * meanD);
+  expect(bitHex(0.15)).toBe("3fc3333333333333"); expect(bitHex(0.15000000000000002)).toBe("3fc3333333333334");
+  for (const field of ["development_percent_avg", "total_time_avg_s"]) { Object.assign(c.record.observations.reference_summaries.value![0], { development_percent_avg: "0.15000000000000002", total_time_avg_s: "0.15000000000000002", [field]: "0.15" }); expect(c.run().reason).toBe("numeric_mismatch"); }
+});
+it("excludes heterogeneous null operands independently for distinct FC and drop", () => {
+  const c = numericCase(sample("post_restore", null, ["160", "160.1"], ref(9900), "heterogeneous"));
+  Object.assign(c.record.observations.reference_summaries.value![0], { first_crack_temp_avg_c: "160", first_crack_temp_stddev_c: null, drop_temp_avg_c: "160.1", drop_temp_stddev_c: null, development_percent_avg: "0.1", first_crack_time_avg_s: "0.999", total_time_avg_s: "0.2" });
+  expect(c.run().outcome).toBe("target_numeric_matched");
+  Object.assign(c.record.observations.reference_summaries.value![0], { first_crack_temp_avg_c: "160.1", drop_temp_avg_c: "160" }); expect(c.run().reason).toBe("numeric_mismatch");
+});
+it("excludes only the withdrawn roast from a partially retained group", () => {
+  const c = numericCase(sample("post_restore", null, ["160", "160.1"], ref(9900), "partial"));
+  Object.assign(c.record.observations.reference_summaries.value![0], { roast_count: 1, review_count: 1, drop_temp_avg_c: "160.1", drop_temp_stddev_c: null });
+  expect(c.run().outcome).toBe("target_numeric_matched");
+  Object.assign(c.record.observations.reference_summaries.value![0], { drop_temp_avg_c: "160.05" }); expect(c.run().reason).toBe("numeric_mismatch");
+});
+it("rejects one-step negative and finite-limit mean neighbours", () => {
+  for (const [actual, neighbour] of [["-160", "-160.00000000000003"], ["-160", "-159.99999999999997"], ["1.7976931348623157e+308", "1.7976931348623155e+308"], ["-1.7976931348623157e+308", "-1.7976931348623155e+308"]]) {
+    const c = numericCase(sample("post_restore", null, [actual, actual])); Object.assign(c.record.observations.reference_summaries.value![0], { drop_temp_avg_c: actual, drop_temp_stddev_c: "0" }); expect(c.run().outcome).toBe("target_numeric_matched");
+    Object.assign(c.record.observations.reference_summaries.value![0], { drop_temp_avg_c: neighbour }); expect(c.run().reason).toBe("numeric_mismatch");
+  }
+});
+it("preserves B07 and B08 failures from real protected baseline derivation", () => {
+  for (const reason of ["unsupported_value", "rounding_sensitive_selection"] as const) {
+    const c = numericCase(), g = c.f.f.g;
+    if (reason === "unsupported_value") g.telemetry.find(t => t.roast_id === "A")!.elapsed_s = "NaN";
+    else {
+      Object.assign(g.roasts[0].paths[3], { state: "string", text: "1970-01-01T00:00:00.300Z" });
+      Object.assign(g.telemetry.find(t => t.roast_id === "A")!, { elapsed_s: "0.29999999999999993", bean_temp_c: "90" });
+      Object.assign(g.telemetry.find(t => t.roast_id === "C")!, { roast_id: "A", elapsed_s: "0.30000000000000004", bean_temp_c: "100" });
+    }
+    c.f.inputs = { ...c.f.inputs, graph: canonical(g) };
+    c.f.expectation = { ...c.f.expectation, reconciliation: expected(c.f.f) };
+    const original = verify(c.f); expect(original.reason).toBe(reason);
+    expect(c.run()).toEqual(original);
+    expect(verifyTargetNumeric(c.f.inputs, c.f.expectation, null, null)).toEqual(original);
+  }
 });

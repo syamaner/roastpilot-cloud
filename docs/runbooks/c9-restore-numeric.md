@@ -64,3 +64,14 @@ snapshot; accessor-backed replacements cannot change the baseline or query
 inventory between checks. Numeric bytes and their independent pins are copied
 only after predecessor precedence permits numeric work. Snapshot failures use
 fixed redacted continuity diagnostics with isolation and retained stage duties.
+
+Missing independent numeric pins with supplied bytes reject with
+`independent_binding_mismatch`. A supplied pin object whose accessors throw,
+or another exceptional unrepresentable numeric input at the pure function
+boundary, uses the fixed numeric `schema` diagnostic with isolation; exception
+text is never returned. Throwing predecessor snapshots retain the fixed
+continuity `upstream_rejected` diagnostic and all outstanding duties. These
+closed diagnostic categories do not authorise recovery or substitute missing
+independent evidence. Invalid or omitted numeric cells are schema failures
+before digest comparison; valid structured bytes with crossed digest pins
+report `numeric_digest_mismatch`.
