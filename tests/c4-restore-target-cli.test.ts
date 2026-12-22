@@ -1,0 +1,678 @@
+import * as producer from "../scripts/c4/restore-baseline.mts";
+import { reconcile } from "../scripts/c4/restore-reconciliation.mts";
+import { type ContinuityPhase, type TargetContinuityExpected, type TargetContinuityInputs } from "../scripts/c4/restore-target-continuity.mts";
+import type { TargetPreflightExpected } from "../scripts/c4/restore-target-preflight.mts";
+import { canonical, captureBytes, rebind, encode, expected, fixture, hash, manifest, ref } from "./c4-restore-fixture";
+const phases = ["preflight", "pre_put", "post_put", "pre_commit", "post_restore"] as const;
+const observed = <T>(query: number, value: T): {
+    query: string;
+    status: string;
+    value: T | null;
+} => ({ query: ref(query), status: "observed", value });
+const frame = (id: string) => hash(new TextEncoder().encode("roastpilot/c9-c4/roast-row/v1\n" + id));
+const artifact = () => ({ run_key: "synthetic-key-A", name: "synthetic.json", bytes: 10, sha256: ref(600) });
+function independentRows() {
+    return {
+        retained_roasts: [
+            { id: "A", idempotency_key: "synthetic-key-A", public_slug: "synthetic-slug-A", operator_rating: 3 as number | null, operator_notes: "" as string | null, contributed_to_learning: true },
+            { id: "C", idempotency_key: "synthetic-key-C", public_slug: "synthetic-slug-C", operator_rating: null as number | null, operator_notes: null as string | null, contributed_to_learning: true },
+        ],
+        tombstones: [
+            { cloud_roast_id: "B" as string | null, idempotency_key: "synthetic-key-B", public_slug: "synthetic-slug-B", deletion_write_seq: 10 as number | null },
+            { cloud_roast_id: null as string | null, idempotency_key: "synthetic-new-key", public_slug: "synthetic-new-slug", deletion_write_seq: 10 as number | null },
+            { cloud_roast_id: null as string | null, idempotency_key: "synthetic-old-key", public_slug: "synthetic-old-slug", deletion_write_seq: null as number | null },
+        ],
+        revisions: ["A", "C"].flatMap(cloud_roast_id => ["contributed_to_learning", "operator_notes", "operator_rating"].map(field_name => ({
+            cloud_roast_id, field_name, accepted_revision: cloud_roast_id === "A" && field_name === "operator_rating" ? 3 : 0,
+            accepted_write_seq: 5,
+        }))),
+        counts: {
+            cloud_roasts: 2, roast_telemetry: 2, roast_artifacts: 1, tasting_reviews: 2,
+            cloud_roast_tombstones: 3, cloud_roast_field_revisions: 6,
+        },
+    };
+}
+type Mode = "default" | "empty" | "split" | "withdrawn" | "anchors" | "four" | "decimal" | "partial" | "heterogeneous";
+function source(temps: readonly string[], mode: Mode) {
+    const f = fixture();
+    if (mode === "four") {
+        for (const id of ["D", "E"]) {
+            const r = { ...structuredClone(f.g.roasts[2]), id, idempotency_key: "synthetic-key-" + id, public_slug: "synthetic-slug-" + id };
+            f.g.roasts.push(r);
+            f.g.telemetry.push({ ...f.g.telemetry[2], roast_id: id });
+            f.g.reviews.push({ roast_id: id, score: 3 });
+            const revisions = f.g.revisions.filter(r => r.cloud_roast_id === "C").map(r => ({ ...r, cloud_roast_id: id }));
+            f.g.revisions.push(...revisions);
+            f.p.revisions!.push(...structuredClone(revisions));
+            f.u.presence.rows.push({ row: frame(id), present: "100100" });
+        }
+        for (const i of [0, 1, 3]) {
+            f.u.counts[i].rows = 5;
+            f.u.exports[i].files[0].rows = 5;
+        }
+        f.u.counts[7].rows = 15;
+        f.u.exports[7].files[0].rows = 15;
+        f.u.profiles[0].rows_covered = f.u.profiles[1].rows_covered = 5;
+    }
+    for (const row of f.g.roasts.filter(x => x.id !== "B")) {
+        for (const i of [0, 3])
+            Object.assign(row.paths[i], { state: "string", text: i === 0 ? "1970-01-01T00:00:00Z" : "1970-01-01T00:00:01Z" });
+        f.g.telemetry.find(t => t.roast_id === row.id)!.bean_temp_c = temps[["A", "C", "D", "E"].indexOf(row.id)];
+    }
+    f.u.profiles[0].paths[0].count = f.u.profiles[0].paths[3].count = mode === "four" ? 4 : 2;
+    for (const item of f.u.presence.rows)
+        if (item.present !== "010000")
+            item.present = "100100";
+    if (mode === "anchors") {
+        for (const r of f.g.roasts.filter(r => r.id !== "B")) {
+            const values = ["1970-01-01T00:00:00Z", "1970-01-01T00:00:00.001Z", "1970-01-01T00:00:01.2345Z", "1970-01-01T00:00:02Z", "25", "600"];
+            r.paths.forEach((p, i) => Object.assign(p, { state: i < 4 ? "string" : "number", text: values[i] }));
+        }
+        f.u.profiles[0].paths.forEach((p, i) => { p.count = i === 1 ? 3 : 2; });
+        f.u.presence.rows.forEach(p => { if (p.present !== "010000")
+            p.present = "111111"; });
+        f.g.reviews.push({ roast_id: "A", score: 5 });
+        f.u.counts[3].rows = 4;
+        f.u.exports[3].files[0].rows = 4;
+    }
+    if (mode === "decimal") {
+        for (const r of f.g.roasts.filter(r => r.id !== "B"))
+            for (const i of [4, 5])
+                Object.assign(r.paths[i], { state: "number", text: r.id === "A" ? "0.1" : "0.2" });
+        for (const i of [4, 5])
+            f.u.profiles[0].paths[i].count = 2;
+        for (const p of f.u.presence.rows)
+            if (p.present !== "010000")
+                p.present = "100111";
+    }
+    if (mode === "partial")
+        f.g.roasts[0].contributed_to_learning = false;
+    if (mode === "heterogeneous") {
+        const a = f.g.roasts[0], c = f.g.roasts[2];
+        Object.assign(a.paths[1], { state: "string", text: "1970-01-01T00:00:00.001Z" });
+        Object.assign(a.paths[2], { state: "string", text: "1970-01-01T00:00:01Z" });
+        Object.assign(a.paths[3], { state: "absent", text: null });
+        Object.assign(a.paths[4], { state: "number", text: "0.1" });
+        Object.assign(c.paths[5], { state: "number", text: "0.2" });
+        f.u.profiles[0].paths.forEach((p, i) => { p.count = [2, 2, 1, 1, 1, 1][i]; });
+        f.u.presence.rows.forEach(p => { if (p.row === frame("A"))
+            p.present = "111010"; if (p.row === frame("C"))
+            p.present = "100101"; });
+    }
+    if (mode === "empty")
+        for (const r of f.g.roasts)
+            r.bean_origin = null as unknown as string;
+    if (mode === "split") {
+        f.g.roasts[0].bean_origin = '"|x';
+        f.g.roasts[2].bean_origin = "0|x";
+    }
+    if (mode === "withdrawn")
+        for (const r of f.g.roasts)
+            r.contributed_to_learning = false;
+    f.u.presence.rows.sort((a, b) => a.row < b.row ? -1 : 1);
+    rebind(f);
+    for (const artifact of f.g.artifacts) {
+        const parent = f.g.roasts.find(r => r.id === artifact.roast_id)!;
+        artifact.stage_path = "@app.roast_artifacts/" + parent.idempotency_key + "/synthetic.json";
+    }
+    for (const file of f.g.stage_files)
+        file.run_key = "synthetic-key-" + file.run_key;
+    f.g.roasts.find(r => r.id === "C")!.operator_rating = null;
+    for (const rows of [f.g.revisions, f.p.revisions!]) {
+        rows.find(r => r.cloud_roast_id === "A" && r.field_name === "operator_rating")!.accepted_revision = 3;
+    }
+    return f;
+}
+function preflightRecord({ owner_role, ...bindings }: TargetPreflightExpected, stageCount = 0) {
+    return canonical({
+        evidence: "roastpilot/c9-c4/restore-target-preflight", version: 1, ...bindings,
+        observations: {
+            context: observed(901, { database: bindings.target_db, schema: "APP", owner_role }),
+            table_counts: observed(902, {
+                cloud_roasts: 0, roast_telemetry: 0, roast_artifacts: 0, tasting_reviews: 0, reference_roast_summaries: 0,
+                cloud_roast_tombstones: 0, cloud_roast_field_revisions: 0,
+            }),
+            coordination: observed(903, [{ lock_name: "cloud_sync_writer", write_seq: 7 }]),
+            stage: observed(904, stageCount),
+        },
+    });
+}
+function observedValues(emptyStage: boolean) {
+    return {
+        stage: observed(920, { reported_rows: emptyStage ? 0 : 1, entries: emptyStage ? [] : [artifact()] }),
+        coordination: observed(921, [{ lock_name: "cloud_sync_writer", write_seq: 10 }]),
+        quality: observed(922, 0),
+        profiles: observed(923, {
+            profiles: [
+                { target: "summary", table: "cloud_roasts", output_rows: 1, rows_covered: 2, null_count: 0, wrong_type_count: 0, paths: [
+                        { path: "started_at_utc", count: 2 }, { path: "beans_added_at_utc", count: 0 }, { path: "first_crack_at_utc", count: 0 },
+                        { path: "beans_dropped_at_utc", count: 2 }, { path: "development_time_percent", count: 0 }, { path: "total_roast_seconds", count: 0 },
+                    ] },
+                { target: "raw", table: "roast_telemetry", output_rows: 1, rows_covered: 2, null_count: 0, wrong_type_count: 0, paths: [] },
+                { target: "key_patterns", table: "reference_roast_summaries", output_rows: 1, rows_covered: 1, null_count: 0, wrong_type_count: 0, paths: [] },
+            ],
+            additional_variant_scope: "none",
+        }),
+        presence: observed(924, { rows: [{ row: frame("A"), present: "100100" }, { row: frame("C"), present: "100100" }] }),
+        orphans: observed(925, { roast_telemetry: 0, roast_artifacts: 0, tasting_reviews: 0 }),
+        stale_ip_hashes: observed(926, 0),
+    };
+}
+function sample(last: ContinuityPhase = "post_restore", readTransaction: string | null = null, temps: readonly string[] = ["160", "160.1"], readSession = ref(9900), mode: Mode = "default") {
+    const f = source(temps, mode), upstream = { capture: captureBytes(f), manifest, graph: canonical(f.g), reconciliation: canonical(f.p) };
+    const reconciliation = expected(f);
+    const derived = producer.deriveBaseline(reconcile(upstream.capture, upstream.manifest, upstream.graph, upstream.reconciliation, reconciliation));
+    if (derived.verdict.verdict !== "baseline_derived" || !derived.bytes)
+        throw Error("synthetic fixture must derive: " + JSON.stringify(derived.verdict));
+    const preflight: TargetPreflightExpected = {
+        cloud_commit: "e".repeat(40), plan_commit: "f".repeat(40), source_db: "ROASTPILOT_DEV", target_db: "_RECOVERY$01",
+        capture: reconciliation.capture, manifest: reconciliation.manifest, attempt: reconciliation.attempt,
+        session: ref(905), transaction: ref(906), owner_role: "SYNTHETIC_OWNER",
+    };
+    const pre = JSON.parse(new TextDecoder().decode(preflightRecord(preflight))) as PreRecord;
+    const preBytes = encode(pre), baselineDigest = hash(derived.bytes), preflightDigest = hash(preBytes);
+    const final = last === "post_restore";
+    const expectation: TargetContinuityExpected = {
+        preflight, reconciliation, baselineDigest, preflightDigest, continuityDigest: "", lastPhase: last,
+        executionExtent: last === "preflight" ? "before_copy" : last === "pre_put" ? "open_before_put" : "put_possible",
+        commitStatus: final ? "committed" : "not_attempted", commitQuery: final ? ref(9999) : null,
+        readSession: final ? readSession : null, readTransaction: final ? readTransaction : null,
+    };
+    const states = phases.map((phase, i) => ({
+        evidence: "roastpilot/c9-c4/restore-target-state", version: 1, phase, attempt: preflight.attempt,
+        target_db: preflight.target_db, baseline: baselineDigest, preflight: preflightDigest,
+        session: phase === "post_restore" ? expectation.readSession : preflight.session,
+        transaction: phase === "post_restore" ? readTransaction : preflight.transaction,
+        observations: {
+            retained_roasts: observed(2000 + i * 100, [...independentRows().retained_roasts, ...(mode === "four" ? ["D", "E"].map(id => ({ ...independentRows().retained_roasts[1], id, idempotency_key: "synthetic-key-" + id, public_slug: "synthetic-slug-" + id, operator_rating: 3 })) : [])].map(r => ({ ...r, contributed_to_learning: mode !== "withdrawn" && !(mode === "partial" && r.id === "A") }))),
+            tombstones: observed(2001 + i * 100, independentRows().tombstones),
+            revisions: observed(2002 + i * 100, [...independentRows().revisions, ...(mode === "four" ? ["D", "E"].flatMap(id => independentRows().revisions.filter(r => r.cloud_roast_id === "C").map(r => ({ ...r, cloud_roast_id: id }))) : [])]),
+            counts: observed(2003 + i * 100, { ...independentRows().counts, ...(mode === "four" ? { cloud_roasts: 4, roast_telemetry: 4, tasting_reviews: 4, cloud_roast_field_revisions: 12 } : {}), tasting_reviews: mode === "anchors" ? 3 : mode === "four" ? 4 : 2 }),
+        },
+    }));
+    const supplements = phases.map((phase, i) => {
+        const v = observedValues(phase === "pre_put");
+        v.profiles.value!.profiles[2].rows_covered = mode === "empty" ? 0 : mode === "split" ? 2 : 1;
+        if (mode === "four") {
+            v.profiles.value!.profiles[0].rows_covered = v.profiles.value!.profiles[1].rows_covered = 4;
+            for (const i of [0, 3])
+                v.profiles.value!.profiles[0].paths[i].count = 4;
+            v.presence.value!.rows.push(...["D", "E"].map(id => ({ row: frame(id), present: "100100" })));
+        }
+        if (mode === "anchors") {
+            v.profiles.value!.profiles[0].paths.forEach(p => { p.count = 2; });
+            v.presence.value!.rows.forEach(p => { p.present = "111111"; });
+        }
+        if (mode === "decimal") {
+            for (const i of [4, 5])
+                v.profiles.value!.profiles[0].paths[i].count = 2;
+            for (const p of v.presence.value!.rows)
+                p.present = "100111";
+        }
+        if (mode === "heterogeneous") {
+            v.profiles.value!.profiles[0].paths.forEach((p, i) => { p.count = [2, 1, 1, 1, 1, 1][i]; });
+            v.presence.value!.rows.forEach(p => { p.present = p.row === frame("A") ? "111010" : "100101"; });
+        }
+        const selected = phase === "pre_commit" ? { stage: v.stage, coordination: v.coordination, quality: v.quality }
+            : phase === "post_restore" ? { stage: v.stage, profiles: v.profiles, presence: v.presence, orphans: v.orphans, stale_ip_hashes: v.stale_ip_hashes, quality: v.quality }
+                : { stage: v.stage };
+        Object.values(selected).forEach((entry, n) => { entry.query = ref(3000 + i * 100 + n); });
+        return { ...states[i], evidence: "roastpilot/c9-c4/restore-target-supplement", observations: selected };
+    });
+    const record = {
+        evidence: "roastpilot/c9-c4/restore-target-continuity", version: 1, attempt: preflight.attempt, target_db: preflight.target_db,
+        reconciliation: reconciliation.reconciliation, baseline: baselineDigest, preflight: preflightDigest,
+        phases: phases.slice(0, phases.indexOf(last) + 1).map((phase, i) => ({
+            ordinal: i + 1, phase, session: phase === "post_restore" ? expectation.readSession! : preflight.session,
+            transaction: phase === "post_restore" ? readTransaction : preflight.transaction,
+            state: i === 1 || i === 3 || i === 4 ? "" as string | null : null,
+            supplement: i !== 0 ? "" as string | null : null,
+            commit: phase === "post_restore" ? { query: expectation.commitQuery!, session: preflight.session, transaction: preflight.transaction } : null,
+            read_only: phase === "post_restore",
+        })),
+    };
+    const inputs: TargetContinuityInputs = { ...upstream, baseline: derived.bytes, preflight: preBytes, continuity: new Uint8Array(), observations: [] };
+    const sample = { f, pre, states, supplements, record, expectation, inputs };
+    refresh(sample);
+    return sample;
+}
+type PreRecord = {
+    observations: {
+        context: {
+            query: string;
+            status: string;
+            value: {
+                database: string;
+                schema: string;
+                owner_role: string;
+            } | null;
+        };
+        table_counts: {
+            query: string;
+            status: string;
+            value: {
+                cloud_roasts: number;
+            } | null;
+        };
+        coordination: {
+            query: string;
+            status: string;
+            value: {
+                lock_name: string;
+                write_seq: number;
+            }[] | null;
+        };
+        stage: {
+            query: string;
+            status: string;
+            value: number | null;
+        };
+    };
+};
+type Sample = ReturnType<typeof sample>;
+function refresh(f: Pick<Sample, "record" | "states" | "supplements" | "expectation" | "inputs">) {
+    const slots = f.record.phases.map((p, i) => ({
+        state: p.state === null ? null : canonical(f.states[i]),
+        supplement: p.supplement === null ? null : producer.baselineBytes(f.supplements[i]),
+    }));
+    slots.forEach((slot, i) => {
+        f.record.phases[i].state = slot.state === null ? null : hash(slot.state);
+        f.record.phases[i].supplement = slot.supplement === null ? null : hash(slot.supplement);
+    });
+    f.inputs = { ...f.inputs, observations: slots, continuity: encode(f.record) };
+    f.expectation = { ...f.expectation, continuityDigest: hash(f.inputs.continuity) };
+}
+import { describe, it, expect, vi } from "vitest";
+import { verifyTargetNumeric } from "../scripts/c4/restore-target-numeric.mts";
+function numericCase(f = sample()) {
+    const e = f.expectation;
+    const record = {
+        evidence: "roastpilot/c9-c4/restore-target-numeric", version: 1, phase: "post_restore",
+        attempt: e.preflight.attempt, target_db: e.preflight.target_db, baseline: e.baselineDigest,
+        preflight: e.preflightDigest, continuity: e.continuityDigest, session: e.readSession, transaction: e.readTransaction,
+        observations: { reference_summaries: { query: ref(12000), status: "observed", value: [{
+                        bean_origin: "synthetic-origin", roast_level: "synthetic-level", roast_count: 2, review_count: 2,
+                        avg_rating: "3", first_crack_temp_avg_c: null as string | null, first_crack_temp_stddev_c: null as string | null,
+                        drop_temp_avg_c: "160.05", drop_temp_stddev_c: "0.07071067811865073", development_percent_avg: null as string | null,
+                        first_crack_time_avg_s: null as string | null, total_time_avg_s: null as string | null,
+                    }] as object[] | null } },
+    };
+    const run = (bytes = producer.baselineBytes(record), binding = { numericDigest: hash(bytes), query: record.observations.reference_summaries.query }) => verifyTargetNumeric(f.inputs, f.expectation, bytes, binding);
+    return { f, record, run };
+}
+import * as fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { spawnSync, execFileSync } from 'node:child_process';
+import { emit, run, type Reader } from '../scripts/c4/restore-target-cli.mts';
+function disk(last: ContinuityPhase = 'post_restore', tx: string | null = null, session = ref(9900)) {
+    const f = sample(last, tx, undefined, session), n = numericCase(f), bytes = producer.baselineBytes(n.record);
+    const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'restore-cli-')));
+    const evidence = join(root, 'evidence'), protectedDir = join(root, 'protected');
+    fs.mkdirSync(evidence, { mode: 0o700 });
+    fs.mkdirSync(protectedDir, { mode: 0o700 });
+    const pins = { version: 1, continuity: f.expectation, numeric: last === 'post_restore' ? { numericDigest: hash(bytes), query: n.record.observations.reference_summaries.query } : null };
+    const pinPath = join(protectedDir, 'pins.json');
+    const save = (path: string, data: Uint8Array | string) => fs.writeFileSync(path, data, { mode: 0o600 });
+    save(pinPath, JSON.stringify(pins) + '\n');
+    for (const [key, value] of Object.entries(f.inputs))
+        if (key !== 'observations')
+            save(join(evidence, key === 'manifest' ? 'manifest.bin' : key + '.json'), value as Uint8Array);
+    f.inputs.observations.forEach((slot, i) => { for (const key of ['state', 'supplement'] as const)
+        if (slot[key] !== null)
+            save(join(evidence, phases[i] + '.' + key + '.json'), slot[key]!); });
+    if (last === 'post_restore')
+        save(join(evidence, 'numeric.json'), bytes);
+    const args = ['--pins', pinPath, '--evidence', evidence];
+    return { f, n, pins, root, evidence, pinPath, args, save, bytes, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) };
+}
+const result = (args: string[], io?: Reader) => JSON.parse(run(args, io).line);
+describe('protected restore CLI', () => {
+    it.each(phases)('preserves real verifier prefix %s', phase => {
+        const d = disk(phase);
+        try {
+            const expectedResult = verifyTargetNumeric(d.f.inputs, d.f.expectation, phase === 'post_restore' ? d.bytes : null, d.pins.numeric);
+            expect(result(d.args)).toEqual(expectedResult);
+            expect(run(d.args).code).toBe(phase === 'post_restore' ? 0 : 1);
+        }
+        finally {
+            d.cleanup();
+        }
+    });
+    it.each([null, ref(9901)])('supports transaction %s and same read session', tx => { const d = disk('post_restore', tx, ref(905)); try {
+        expect(run(d.args).code).toBe(0);
+    }
+    finally {
+        d.cleanup();
+    } });
+    it('actual Node entry emits only fixed JSON and no warnings', () => {
+        const d = disk();
+        try {
+            const p = spawnSync(process.execPath, [resolve('scripts/c4/restore-target-cli.mts'), ...d.args], { encoding: 'utf8' });
+            expect(p.status).toBe(0);
+            expect(p.stderr).toBe('');
+            expect(p.stdout).toBe(run(d.args).line);
+        }
+        finally {
+            d.cleanup();
+        }
+    });
+    it('usage has exit two and redacts sentinels', () => { expect(run(['SECRET']).code).toBe(2); expect(run(['SECRET']).line).not.toContain('SECRET'); });
+    it('missing final numeric preserves numeric_missing', () => { const d = disk(); try {
+        fs.unlinkSync(join(d.evidence, 'numeric.json'));
+        expect(result(d.args).reason).toBe('numeric_missing');
+    }
+    finally {
+        d.cleanup();
+    } });
+    it.each(['preflight', 'pre_put', 'pre_commit'] as const)('earlier numeric claims cannot enable rollback %s', phase => { const d = disk(phase); try {
+        d.save(join(d.evidence, 'numeric.json'), d.bytes);
+        expect(result(d.args).responsibility).toBe('isolate_target');
+        expect(run(d.args).code).toBe(1);
+    }
+    finally {
+        d.cleanup();
+    } });
+    it('rejects every missing observation and extra file', () => { const d = disk(); try {
+        for (const name of fs.readdirSync(d.evidence).filter(n => n !== 'numeric.json')) {
+            const path = join(d.evidence, name), b = fs.readFileSync(path);
+            fs.unlinkSync(path);
+            expect(result(d.args).reason).toBe('invalid_inventory');
+            d.save(path, b);
+        }
+        d.save(join(d.evidence, 'SECRET'), 'x');
+        expect(result(d.args).reason).toBe('invalid_inventory');
+    }
+    finally {
+        d.cleanup();
+    } });
+    it('rejects malformed protected evidence at every position', () => { const d = disk(); try {
+        for (const name of fs.readdirSync(d.evidence)) {
+            const path = join(d.evidence, name), b = fs.readFileSync(path);
+            d.save(path, 'SECRET');
+            expect(run(d.args).code).toBe(1);
+            expect(run(d.args).line).not.toContain('SECRET');
+            d.save(path, b);
+        }
+    }
+    finally {
+        d.cleanup();
+    } });
+    it('rejects omitted duplicate and reordered pin keys at every level', () => { const d = disk(); try {
+        const original = JSON.stringify(d.pins) + '\n';
+        const objects = [d.pins, d.pins.continuity, d.pins.continuity.preflight, d.pins.continuity.reconciliation, d.pins.numeric!];
+        for (const obj of objects) {
+            for (const key of Object.keys(obj)) {
+                const target = JSON.stringify(obj), value = (obj as unknown as Record<string, unknown>)[key], entry = JSON.stringify(key) + ':' + JSON.stringify(value);
+                const omitted = { ...obj } as Record<string, unknown>;
+                delete omitted[key];
+                for (const replacement of [JSON.stringify(omitted), target.replace(entry, entry + ',' + entry), JSON.stringify(Object.fromEntries(Object.entries(obj).reverse()))]) {
+                    d.save(d.pinPath, original.replace(target, replacement));
+                    expect(result(d.args).reason).toBe('invalid_pins');
+                }
+            }
+        }
+    }
+    finally {
+        d.cleanup();
+    } });
+    it.each(['utf8', 'empty', 'over', 'mode', 'symlink', 'hardlink', 'directory', 'alias'] as const)('rejects unsafe pins %s', kind => { const d = disk(); try {
+        if (kind === 'utf8')
+            d.save(d.pinPath, Buffer.from([255]));
+        if (kind === 'empty')
+            d.save(d.pinPath, '');
+        if (kind === 'over')
+            d.save(d.pinPath, Buffer.alloc(65537));
+        if (kind === 'mode')
+            fs.chmodSync(d.pinPath, 0o644);
+        if (kind === 'symlink') {
+            fs.renameSync(d.pinPath, d.pinPath + '.real');
+            fs.symlinkSync(d.pinPath + '.real', d.pinPath);
+        }
+        if (kind === 'hardlink')
+            fs.linkSync(d.pinPath, d.pinPath + '.link');
+        if (kind === 'directory') {
+            fs.unlinkSync(d.pinPath);
+            fs.mkdirSync(d.pinPath);
+        }
+        if (kind === 'alias')
+            d.args[1] = d.pinPath.replace('/pins.json', '/../protected/pins.json');
+        expect(run(d.args).code).toBe(1);
+    }
+    finally {
+        d.cleanup();
+    } });
+    it.each(['read', 'close', 'enumeration', 'descriptor', 'eof', 'inventory'] as const)('fails closed on injected %s fault', kind => { const d = disk(); try {
+        let opens = 0;
+        const io: Reader = { ...fs, readSync: ((...a: Parameters<typeof fs.readSync>) => { if (kind === 'read')
+                throw Error('SECRET'); if (kind === 'eof')
+                return 0; return fs.readSync(...a); }) as typeof fs.readSync, closeSync: fd => { fs.closeSync(fd); if (kind === 'close')
+                throw Error('SECRET'); }, opendirSync: (...a: Parameters<typeof fs.opendirSync>) => { if (kind === 'enumeration')
+                throw Error('SECRET'); if (kind === 'inventory' && ++opens === 2)
+                d.save(join(d.evidence, 'extra'), 'x'); return fs.opendirSync(...a); }, fstatSync: ((...a: Parameters<typeof fs.fstatSync>) => { const s = fs.fstatSync(...a); return kind === 'descriptor' ? { ...s, ino: BigInt(0) } : s; }) as typeof fs.fstatSync };
+        expect(run(d.args, io).code).toBe(1);
+        expect(run(d.args, io).line).not.toContain('SECRET');
+    }
+    finally {
+        d.cleanup();
+    } });
+    it('output failures remain nonzero without a fallback stream', () => {
+        let code = 0;
+        let handler: (() => void) | undefined;
+        const output = { on: (_event: string, cb: () => void) => { handler = cb; return output; }, write: () => { throw Error('SECRET'); } };
+        emit([], output as unknown as Pick<NodeJS.WriteStream, 'on' | 'write'>, c => { code = c; });
+        expect(code).toBe(1);
+        code = 0;
+        handler!();
+        expect(code).toBe(1);
+    });
+    it('reads short chunks without changing bytes or modes', () => {
+        const d = disk();
+        try {
+            const before = fs.readFileSync(d.pinPath), mode = fs.statSync(d.pinPath).mode;
+            const io: Reader = { ...fs, readSync: ((fd: number, b: NodeJS.ArrayBufferView, o: number, n: number, p: number | null) => fs.readSync(fd, b, o, Math.min(7, n), p)) as typeof fs.readSync };
+            expect(run(d.args, io).code).toBe(0);
+            expect(fs.readFileSync(d.pinPath)).toEqual(before);
+            expect(fs.statSync(d.pinPath).mode).toBe(mode);
+        }
+        finally {
+            d.cleanup();
+        }
+    });
+    it('rejects bounded raw inventory overflow', () => { const d = disk(); try {
+        for (let i = 0; i < 17; i++)
+            d.save(join(d.evidence, 'extra' + i), 'x');
+        expect(result(d.args).reason).toBe('invalid_inventory');
+    }
+    finally {
+        d.cleanup();
+    } });
+    it('checks directory protection and pin precedence', () => { const d = disk(); try {
+        fs.chmodSync(d.evidence, 0o755);
+        expect(result(d.args).reason).toBe('unsafe_input');
+        d.save(d.pinPath, 'SECRET');
+        expect(result(d.args).reason).toBe('invalid_pins');
+        fs.chmodSync(d.pinPath, 0o644);
+        expect(result(d.args).reason).toBe('unsafe_input');
+    }
+    finally {
+        d.cleanup();
+    } });
+    it('rejects aggregate evidence overflow before reads', () => { const d = disk(); try {
+        const p = join(d.evidence, 'manifest.bin');
+        fs.truncateSync(p, 67108864);
+        expect(result(d.args).reason).toBe('input_limit');
+        fs.truncateSync(p, 67108865);
+        expect(result(d.args).reason).toBe('input_limit');
+    }
+    finally {
+        d.cleanup();
+    } });
+    it('rejects changed path and descriptor at final recheck', () => { const d = disk(); try {
+        let calls = 0;
+        const io: Reader = { ...fs, fstatSync: ((...a: Parameters<typeof fs.fstatSync>) => { const st = fs.fstatSync(...a); if (++calls === 32)
+                return { ...st, ino: BigInt(0) }; return st; }) as typeof fs.fstatSync };
+        expect(run(d.args, io).code).toBe(1);
+    }
+    finally {
+        d.cleanup();
+    } });
+    it('does not admit crossed independent bindings', () => { const d = disk(); try {
+        d.pins.continuity = { ...d.pins.continuity, preflight: { ...d.pins.continuity.preflight, attempt: ref(1) } };
+        d.save(d.pinPath, JSON.stringify(d.pins) + '\n');
+        expect(run(d.args).code).toBe(1);
+    }
+    finally {
+        d.cleanup();
+    } });
+    it('rejects unavailable effective-user safeguard', () => { const d = disk(); try {
+        const spy = vi.spyOn(process, 'geteuid').mockReturnValue(undefined as unknown as number);
+        try {
+            expect(result(d.args).reason).toBe('unsafe_input');
+        }
+        finally {
+            spy.mockRestore();
+        }
+    }
+    finally {
+        d.cleanup();
+    } });
+    it('rejects native case aliases', () => { const d = disk(); try {
+        d.args[1] = d.pinPath.replace('pins.json', 'PINS.JSON');
+        expect(result(d.args).reason).toBe('unsafe_input');
+    }
+    finally {
+        d.cleanup();
+    } });
+    it('rejects pin directory overlap', () => { const d = disk(); try {
+        d.args[3] = d.pinPath.slice(0, d.pinPath.lastIndexOf('/'));
+        expect(result(d.args).reason).toBe('unsafe_input');
+    }
+    finally {
+        d.cleanup();
+    } });
+    it('rejects nonprivate pin directory', () => { const d = disk(); try {
+        fs.chmodSync(d.pinPath.slice(0, d.pinPath.lastIndexOf('/')), 0o755);
+        expect(result(d.args).reason).toBe('unsafe_input');
+    }
+    finally {
+        d.cleanup();
+    } });
+    it('rejects an aliased device inode even when link metadata claims one', () => { const d = disk(); try {
+        const original = fs.lstatSync(d.pinPath, { bigint: true });
+        const io: Reader = { ...fs, lstatSync: ((path: fs.PathLike, opts: {
+                bigint: true;
+            }) => { const st = fs.lstatSync(path, opts); return String(path).endsWith('baseline.json') ? Object.assign(Object.create(Object.getPrototypeOf(st)), st, { dev: original.dev, ino: original.ino }) : st; }) as typeof fs.lstatSync };
+        expect(result(d.args, io).reason).toBe('unsafe_input');
+    }
+    finally {
+        d.cleanup();
+    } });
+    it('rejects bytes beyond declared EOF', () => { const d = disk(); try {
+        const io: Reader = { ...fs, readSync: ((fd: number, b: NodeJS.ArrayBufferView, o: number, n: number, p: number | null) => n === 1 ? 1 : fs.readSync(fd, b, o, n, p)) as typeof fs.readSync };
+        expect(result(d.args, io).reason).toBe('unsafe_input');
+    }
+    finally {
+        d.cleanup();
+    } });
+    it('rejects changed inventory at final enumeration', () => { const d = disk(); try {
+        let count = 0;
+        const io: Reader = { ...fs, opendirSync: ((...a: Parameters<typeof fs.opendirSync>) => { if (++count === 2)
+                fs.unlinkSync(join(d.evidence, 'numeric.json')); return fs.opendirSync(...a); }) as typeof fs.opendirSync };
+        expect(result(d.args, io).reason).toBe('invalid_inventory');
+    }
+    finally {
+        d.cleanup();
+    } });
+    it('rejects path substitution after reads', () => { const d = disk(); try {
+        let count = 0;
+        const io: Reader = { ...fs, opendirSync: ((...a: Parameters<typeof fs.opendirSync>) => { if (++count === 2)
+                fs.chmodSync(join(d.evidence, 'baseline.json'), 0o400); return fs.opendirSync(...a); }) as typeof fs.opendirSync };
+        expect(result(d.args, io).reason).toBe('unsafe_input');
+    }
+    finally {
+        d.cleanup();
+    } });
+    it('rejects changed directory metadata at final recheck', () => { const d = disk(); try {
+        let count = 0;
+        const io: Reader = { ...fs, opendirSync: ((...a: Parameters<typeof fs.opendirSync>) => { if (++count === 2)
+                fs.chmodSync(d.evidence, 0o500); return fs.opendirSync(...a); }) as typeof fs.opendirSync };
+        expect(result(d.args, io).reason).toBe('unsafe_input');
+    }
+    finally {
+        fs.chmodSync(d.evidence, 0o700);
+        d.cleanup();
+    } });
+    it('executes the real main entry with fixed stdout', async () => {
+        const original = process.argv, originalCode = process.exitCode;
+        const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+        const on = vi.spyOn(process.stdout, 'on').mockReturnValue(process.stdout);
+        try {
+            process.argv = [process.execPath, resolve('scripts/c4/restore-target-cli.mts')];
+            vi.resetModules();
+            await import('../scripts/c4/restore-target-cli.mts');
+            expect(write).toHaveBeenCalledWith(run([]).line);
+            expect(process.exitCode).toBe(2);
+        }
+        finally {
+            process.argv = original;
+            process.exitCode = originalCode;
+            write.mockRestore();
+            on.mockRestore();
+        }
+    });
+    it('rejects FIFO evidence without blocking', () => {
+        const d = disk();
+        try {
+            const path = join(d.evidence, 'numeric.json');
+            fs.unlinkSync(path);
+            execFileSync('/usr/bin/mkfifo', [path]);
+            const p = spawnSync(process.execPath, [resolve('scripts/c4/restore-target-cli.mts'), ...d.args], {encoding:'utf8',timeout:5000});
+            expect(p.error).toBeUndefined(); expect(p.status).toBe(1); expect(p.stderr).toBe(''); expect(JSON.parse(p.stdout).reason).toBe('unsafe_input');
+        } finally { d.cleanup(); }
+    });
+    it('keeps inclusive byte limits distinct from malformed content', () => {
+        const d = disk();
+        try {
+            const original = fs.readFileSync(d.pinPath);
+            d.save(d.pinPath, Buffer.alloc(65536, 32)); expect(result(d.args).reason).toBe('invalid_pins');
+            d.save(d.pinPath, original);
+            const path = join(d.evidence,'manifest.bin');
+            const other = fs.readdirSync(d.evidence).filter(n=>n!=='manifest.bin').reduce((sum,n)=>sum+fs.statSync(join(d.evidence,n)).size,0);
+            fs.truncateSync(path,67108864-other); expect(result(d.args).reason).not.toBe('input_limit');
+            fs.truncateSync(path,67108865-other); expect(result(d.args).reason).toBe('input_limit');
+        } finally { d.cleanup(); }
+    });
+    it('rejects unknown fields escaped duplicates and malformed Unicode pins', () => {
+        const d=disk();
+        try {
+            const original=JSON.stringify(d.pins)+'\n';
+            for(const content of [original.replace('"version":1','"version":1,"unknown":null'),original.replace('"version":1','"version":1,"\\u0076ersion":1'),original.replace('SYNTHETIC_OWNER','\\ud800'), '\ufeff'+original]) {
+                d.save(d.pinPath,content);expect(result(d.args).reason).toBe('invalid_pins');
+            }
+        } finally { d.cleanup(); }
+    });
+
+    it('preserves rollback controls and isolates conflicting bytes pins or both', () => {
+        for(const [phase,i,residual] of [['pre_put',1,false],['pre_commit',3,true]] as const) {
+            const d=disk(phase);
+            try {
+                d.f.states[i].observations.retained_roasts.value![0].operator_rating=4; refresh(d.f);
+                d.pins.continuity=d.f.expectation;
+                d.save(join(d.evidence,'continuity.json'),d.f.inputs.continuity);
+                d.save(join(d.evidence,phase+'.state.json'),d.f.inputs.observations[i].state!);
+                d.save(d.pinPath,JSON.stringify(d.pins)+'\n');
+                const control=result(d.args);expect(control).toMatchObject({reason:'retained_roasts_mismatch',responsibility:'rollback_rows',stageResidual:residual});
+                for(const [bytes,pins] of [[true,false],[false,true],[true,true]]) {
+                    if(bytes)d.save(join(d.evidence,'numeric.json'),d.bytes);else if(fs.existsSync(join(d.evidence,'numeric.json')))fs.unlinkSync(join(d.evidence,'numeric.json'));
+                    d.pins.numeric=pins?{numericDigest:hash(d.bytes),query:ref(12000)}:null;d.save(d.pinPath,JSON.stringify(d.pins)+'\n');
+                    expect(result(d.args)).toEqual({...control,responsibility:'isolate_target',stageResidual:true});
+                }
+            } finally {d.cleanup();}
+        }
+    });
+    it('direct process rejects with exit one or two and redacts both streams', () => {
+        const d=disk();try {for(const [args,code] of [[['SECRET'],2],[d.args,1]] as const) {d.save(d.pinPath,'SECRET');const p=spawnSync(process.execPath,[resolve('scripts/c4/restore-target-cli.mts'),...args],{encoding:'utf8'});expect(p.status).toBe(code);expect(p.stderr).toBe('');expect(p.stdout).not.toContain('SECRET');expect(Object.keys(JSON.parse(p.stdout))).toEqual(['check','phase','reason','outcome','responsibility','stageResidual','keepWritersDisconnected','outstanding']);}}finally{d.cleanup();}
+    });
+
+});

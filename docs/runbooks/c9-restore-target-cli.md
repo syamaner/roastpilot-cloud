@@ -1,0 +1,92 @@
+# Protected offline restore check
+
+Run on Node v22.22.2 on a local POSIX filesystem:
+
+```sh
+node scripts/c4/restore-target-cli.mts --pins /protected/pins/pins.json --evidence /protected/evidence
+```
+
+Supply exactly those four arguments, in that order. Paths must be absolute real
+paths, with no symlinks, traversal, repeated separators or filesystem aliases.
+The two leaf directories must be distinct, owned by the effective user and mode
+0700. The pin file must be outside the evidence directory. Every input must be
+an owner-only regular file (0400 or 0600), nonempty, with one link and a distinct
+device/inode identity. Special files are rejected before opening. The adapter
+uses read-only, nonblocking, no-follow opens and closes every acquired descriptor.
+
+Protect the two sources independently. Permissions alone do not establish
+independent provenance. Exclude other readers, including through ACLs, and keep
+the entire operator-controlled hierarchy quiescent throughout invocation. No
+claim is made against a hostile directory owner or for atomic multi-file capture.
+
+The pin file is UTF-8 JSON, compact `JSON.stringify` form plus one final LF,
+without BOM. Objects are closed and ordered as follows; every nullable key is
+required. Duplicate keys, escaped aliases, reordered fields, malformed Unicode,
+coercions and alternate encodings are rejected.
+
+- Root: `version` (1), `continuity`, `numeric`.
+- Continuity: `preflight`, `reconciliation`, `baselineDigest`, `preflightDigest`,
+  `continuityDigest`, `lastPhase`, `executionExtent`, `commitStatus`, `commitQuery`,
+  `readSession`, `readTransaction`.
+- Preflight: `cloud_commit`, `plan_commit`, `source_db`, `target_db`, `capture`,
+  `manifest`, `attempt`, `session`, `transaction`, `owner_role`.
+- Reconciliation: `cloud`, `plan`, `captureCloud`, `capturePlan`, `sourceDb`,
+  `backup`, `capture`, `manifest`, `attempt`, `graph`, `reconciliation`.
+- Numeric: null or `numericDigest`, `query`.
+
+Commits and references use the existing verifier domains. Source databases are
+ROASTPILOT or ROASTPILOT_DEV. Target and role use `[A-Z_][A-Z0-9_$]*`.
+Phases are preflight, pre_put, post_put, pre_commit, post_restore. Execution extent
+is before_copy, open_before_put, put_possible or unknown. Commit status is
+not_attempted, committed or unknown. Commit query, read session and read transaction
+are nullable references. Use independently obtained pins, never derive expectations
+from these observations to manufacture a match.
+
+The evidence directory contains exactly capture.json, manifest.bin, graph.json,
+reconciliation.json, baseline.json, preflight.json and continuity.json, plus the
+cumulative phase additions:
+
+| Phase | Additional files |
+| --- | --- |
+| preflight | none |
+| pre_put | pre_put.state.json, pre_put.supplement.json |
+| post_put | post_put.supplement.json |
+| pre_commit | pre_commit.state.json, pre_commit.supplement.json |
+| post_restore | post_restore.state.json, post_restore.supplement.json |
+
+numeric.json is optional at every prefix. Earlier numeric claims reach the real
+verifier conflict rule; an absent final record preserves numeric_missing. An
+unreadable record is never converted into absence. manifest.bin is opaque;
+protected evidence bytes are passed unchanged. No content supplies filesystem paths.
+
+Admission limits are inclusive: 65,536 pin bytes and 67,108,864 total evidence
+bytes. Sizes are checked before allocation, reads are bounded and EOF is checked.
+Oversized inputs remain unqualified; never truncate, skip or raise limits
+automatically. These limits describe neither warehouse sizes nor memory budgets.
+Inventory, file identities, metadata and sizes are rechecked after acquisition.
+
+Stdout is one compact redacted JSON line; stderr is empty for the supported
+invocation. Exit 0 means only target_numeric_matched offline consistency. Every
+outstanding duty still applies, including summary_arithmetic and live_qualification.
+Earlier matching prefixes remain incomplete. Exit 1 covers other verifier results
+and acquisition/output failures; exit 2 means malformed arguments. A broken output
+stream can prevent a complete line and always sets failure status. No fallback
+exception text is printed. A broken Node installation or shell failure before entry
+is outside this interface.
+
+First-error precedence is argument shape, pin protection and bounded reading,
+strict pin decoding, evidence directory protection and bounded inventory, sorted
+file admission and aggregate bounds, reads and final stability checks, then the
+fixed verifier. Within path checks, syntax precedes component symlinks and realpath
+identity; file kind/ownership/mode/link checks precede size and descriptor identity.
+Close failure overrides a prior result with unreadable. OS acquisition exceptions
+are unreadable. Boundary reasons are usage, invalid_pins, unsafe_input, input_limit,
+unreadable, invalid_inventory or internal_error; boundary failures always require
+isolation and disconnected writers and retain all 16 predecessor duties.
+
+This tool writes no files, changes no permissions, and performs no SQL, network,
+hardware or sync operations. It never authorises reconnection, restoration or live
+action. Honour existing retention and review-hash deadlines and dispose of inputs
+through the approved procedure; no new retention period or secure-erasure claim
+is introduced. Keep private evidence and identifiers out of repository fixtures,
+logs and support messages. C0–C4 audit and live qualification remain separate.
