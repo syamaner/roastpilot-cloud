@@ -68,9 +68,13 @@ function source(temps: readonly string[], mode: Mode) {
             const values = ["1970-01-01T00:00:00Z", "1970-01-01T00:00:00.001Z", "1970-01-01T00:00:01.2345Z", "1970-01-01T00:00:02Z", "25", "600"];
             r.paths.forEach((p, i) => Object.assign(p, { state: i < 4 ? "string" : "number", text: values[i] }));
         }
-        f.u.profiles[0].paths.forEach((p, i) => { p.count = i === 1 ? 3 : 2; });
-        f.u.presence.rows.forEach(p => { if (p.present !== "010000")
-            p.present = "111111"; });
+        f.u.profiles[0].paths.forEach((p, i) => {
+            p.count = i === 1 ? 3 : 2;
+        });
+        f.u.presence.rows.forEach(p => {
+            if (p.present !== "010000")
+                p.present = "111111";
+        });
         f.g.reviews.push({ roast_id: "A", score: 5 });
         f.u.counts[3].rows = 4;
         f.u.exports[3].files[0].rows = 4;
@@ -94,10 +98,15 @@ function source(temps: readonly string[], mode: Mode) {
         Object.assign(a.paths[3], { state: "absent", text: null });
         Object.assign(a.paths[4], { state: "number", text: "0.1" });
         Object.assign(c.paths[5], { state: "number", text: "0.2" });
-        f.u.profiles[0].paths.forEach((p, i) => { p.count = [2, 2, 1, 1, 1, 1][i]; });
-        f.u.presence.rows.forEach(p => { if (p.row === frame("A"))
-            p.present = "111010"; if (p.row === frame("C"))
-            p.present = "100101"; });
+        f.u.profiles[0].paths.forEach((p, i) => {
+            p.count = [2, 2, 1, 1, 1, 1][i];
+        });
+        f.u.presence.rows.forEach(p => {
+            if (p.row === frame("A"))
+                p.present = "111010";
+            if (p.row === frame("C"))
+                p.present = "100101";
+        });
     }
     if (mode === "empty")
         for (const r of f.g.roasts)
@@ -200,8 +209,12 @@ function sample(last: ContinuityPhase = "post_restore", readTransaction: string 
             v.presence.value!.rows.push(...["D", "E"].map(id => ({ row: frame(id), present: "100100" })));
         }
         if (mode === "anchors") {
-            v.profiles.value!.profiles[0].paths.forEach(p => { p.count = 2; });
-            v.presence.value!.rows.forEach(p => { p.present = "111111"; });
+            v.profiles.value!.profiles[0].paths.forEach(p => {
+                p.count = 2;
+            });
+            v.presence.value!.rows.forEach(p => {
+                p.present = "111111";
+            });
         }
         if (mode === "decimal") {
             for (const i of [4, 5])
@@ -210,13 +223,19 @@ function sample(last: ContinuityPhase = "post_restore", readTransaction: string 
                 p.present = "100111";
         }
         if (mode === "heterogeneous") {
-            v.profiles.value!.profiles[0].paths.forEach((p, i) => { p.count = [2, 1, 1, 1, 1, 1][i]; });
-            v.presence.value!.rows.forEach(p => { p.present = p.row === frame("A") ? "111010" : "100101"; });
+            v.profiles.value!.profiles[0].paths.forEach((p, i) => {
+                p.count = [2, 1, 1, 1, 1, 1][i];
+            });
+            v.presence.value!.rows.forEach(p => {
+                p.present = p.row === frame("A") ? "111010" : "100101";
+            });
         }
         const selected = phase === "pre_commit" ? { stage: v.stage, coordination: v.coordination, quality: v.quality }
             : phase === "post_restore" ? { stage: v.stage, profiles: v.profiles, presence: v.presence, orphans: v.orphans, stale_ip_hashes: v.stale_ip_hashes, quality: v.quality }
                 : { stage: v.stage };
-        Object.values(selected).forEach((entry, n) => { entry.query = ref(3000 + i * 100 + n); });
+        Object.values(selected).forEach((entry, n) => {
+            entry.query = ref(3000 + i * 100 + n);
+        });
         return { ...states[i], evidence: "roastpilot/c9-c4/restore-target-supplement", observations: selected };
     });
     const record = {
@@ -318,9 +337,11 @@ function disk(last: ContinuityPhase = 'post_restore', tx: string | null = null, 
     for (const [key, value] of Object.entries(f.inputs))
         if (key !== 'observations')
             save(join(evidence, key === 'manifest' ? 'manifest.bin' : key + '.json'), value as Uint8Array);
-    f.inputs.observations.forEach((slot, i) => { for (const key of ['state', 'supplement'] as const)
-        if (slot[key] !== null)
-            save(join(evidence, phases[i] + '.' + key + '.json'), slot[key]!); });
+    f.inputs.observations.forEach((slot, i) => {
+        for (const key of ['state', 'supplement'] as const)
+            if (slot[key] !== null)
+                save(join(evidence, phases[i] + '.' + key + '.json'), slot[key]!);
+    });
     if (last === 'post_restore')
         save(join(evidence, 'numeric.json'), bytes);
     const args = ['--pins', pinPath, '--evidence', evidence];
@@ -339,12 +360,15 @@ describe('protected restore CLI', () => {
             d.cleanup();
         }
     });
-    it.each([null, ref(9901)])('supports transaction %s and same read session', tx => { const d = disk('post_restore', tx, ref(905)); try {
-        expect(run(d.args).code).toBe(0);
-    }
-    finally {
-        d.cleanup();
-    } });
+    it.each([null, ref(9901)])('supports transaction %s and same read session', tx => {
+        const d = disk('post_restore', tx, ref(905));
+        try {
+            expect(run(d.args).code).toBe(0);
+        }
+        finally {
+            d.cleanup();
+        }
+    });
     it('actual Node entry emits only fixed JSON and no warnings', () => {
         const d = disk();
         try {
@@ -357,110 +381,157 @@ describe('protected restore CLI', () => {
             d.cleanup();
         }
     });
-    it('usage has exit two and redacts sentinels', () => { expect(run(['SECRET']).code).toBe(2); expect(run(['SECRET']).line).not.toContain('SECRET'); });
-    it('missing final numeric preserves numeric_missing', () => { const d = disk(); try {
-        fs.unlinkSync(join(d.evidence, 'numeric.json'));
-        expect(result(d.args).reason).toBe('numeric_missing');
-    }
-    finally {
-        d.cleanup();
-    } });
-    it.each(['preflight', 'pre_put', 'pre_commit'] as const)('earlier numeric claims cannot enable rollback %s', phase => { const d = disk(phase); try {
-        d.save(join(d.evidence, 'numeric.json'), d.bytes);
-        expect(result(d.args).responsibility).toBe('isolate_target');
-        expect(run(d.args).code).toBe(1);
-    }
-    finally {
-        d.cleanup();
-    } });
-    it('rejects every missing observation and extra file', () => { const d = disk(); try {
-        for (const name of fs.readdirSync(d.evidence).filter(n => n !== 'numeric.json')) {
-            const path = join(d.evidence, name), b = fs.readFileSync(path);
-            fs.unlinkSync(path);
-            expect(result(d.args).reason).toBe('invalid_inventory');
-            d.save(path, b);
+    it('usage has exit two and redacts sentinels', () => {
+        expect(run(['SECRET']).code).toBe(2);
+        expect(run(['SECRET']).line).not.toContain('SECRET');
+    });
+    it('missing final numeric preserves numeric_missing', () => {
+        const d = disk();
+        try {
+            fs.unlinkSync(join(d.evidence, 'numeric.json'));
+            expect(result(d.args).reason).toBe('numeric_missing');
         }
-        d.save(join(d.evidence, 'SECRET'), 'x');
-        expect(result(d.args).reason).toBe('invalid_inventory');
-    }
-    finally {
-        d.cleanup();
-    } });
-    it('rejects malformed protected evidence at every position', () => { const d = disk(); try {
-        for (const name of fs.readdirSync(d.evidence)) {
-            const path = join(d.evidence, name), b = fs.readFileSync(path);
-            d.save(path, 'SECRET');
+        finally {
+            d.cleanup();
+        }
+    });
+    it.each(['preflight', 'pre_put', 'pre_commit'] as const)('earlier numeric claims cannot enable rollback %s', phase => {
+        const d = disk(phase);
+        try {
+            d.save(join(d.evidence, 'numeric.json'), d.bytes);
+            expect(result(d.args).responsibility).toBe('isolate_target');
             expect(run(d.args).code).toBe(1);
-            expect(run(d.args).line).not.toContain('SECRET');
-            d.save(path, b);
         }
-    }
-    finally {
-        d.cleanup();
-    } });
-    it('rejects omitted duplicate and reordered pin keys at every level', () => { const d = disk(); try {
-        const original = JSON.stringify(d.pins) + '\n';
-        const objects = [d.pins, d.pins.continuity, d.pins.continuity.preflight, d.pins.continuity.reconciliation, d.pins.numeric!];
-        for (const obj of objects) {
-            for (const key of Object.keys(obj)) {
-                const target = JSON.stringify(obj), value = (obj as unknown as Record<string, unknown>)[key], entry = JSON.stringify(key) + ':' + JSON.stringify(value);
-                const omitted = { ...obj } as Record<string, unknown>;
-                delete omitted[key];
-                for (const replacement of [JSON.stringify(omitted), target.replace(entry, entry + ',' + entry), JSON.stringify(Object.fromEntries(Object.entries(obj).reverse()))]) {
-                    d.save(d.pinPath, original.replace(target, replacement));
-                    expect(result(d.args).reason).toBe('invalid_pins');
+        finally {
+            d.cleanup();
+        }
+    });
+    it('rejects every missing observation and extra file', () => {
+        const d = disk();
+        try {
+            for (const name of fs.readdirSync(d.evidence).filter(n => n !== 'numeric.json')) {
+                const path = join(d.evidence, name), b = fs.readFileSync(path);
+                fs.unlinkSync(path);
+                expect(result(d.args).reason).toBe('invalid_inventory');
+                d.save(path, b);
+            }
+            d.save(join(d.evidence, 'SECRET'), 'x');
+            expect(result(d.args).reason).toBe('invalid_inventory');
+        }
+        finally {
+            d.cleanup();
+        }
+    });
+    it('rejects malformed protected evidence at every position', () => {
+        const d = disk();
+        try {
+            for (const name of fs.readdirSync(d.evidence)) {
+                const path = join(d.evidence, name), b = fs.readFileSync(path);
+                d.save(path, 'SECRET');
+                expect(run(d.args).code).toBe(1);
+                expect(run(d.args).line).not.toContain('SECRET');
+                d.save(path, b);
+            }
+        }
+        finally {
+            d.cleanup();
+        }
+    });
+    it('rejects omitted duplicate and reordered pin keys at every level', () => {
+        const d = disk();
+        try {
+            const original = JSON.stringify(d.pins) + '\n';
+            const objects = [d.pins, d.pins.continuity, d.pins.continuity.preflight, d.pins.continuity.reconciliation, d.pins.numeric!];
+            for (const obj of objects) {
+                for (const key of Object.keys(obj)) {
+                    const target = JSON.stringify(obj), value = (obj as unknown as Record<string, unknown>)[key], entry = JSON.stringify(key) + ':' + JSON.stringify(value);
+                    const omitted = { ...obj } as Record<string, unknown>;
+                    delete omitted[key];
+                    for (const replacement of [JSON.stringify(omitted), target.replace(entry, entry + ',' + entry), JSON.stringify(Object.fromEntries(Object.entries(obj).reverse()))]) {
+                        d.save(d.pinPath, original.replace(target, replacement));
+                        expect(result(d.args).reason).toBe('invalid_pins');
+                    }
                 }
             }
         }
-    }
-    finally {
-        d.cleanup();
-    } });
-    it.each(['utf8', 'empty', 'over', 'mode', 'symlink', 'hardlink', 'directory', 'alias'] as const)('rejects unsafe pins %s', kind => { const d = disk(); try {
-        if (kind === 'utf8')
-            d.save(d.pinPath, Buffer.from([255]));
-        if (kind === 'empty')
-            d.save(d.pinPath, '');
-        if (kind === 'over')
-            d.save(d.pinPath, Buffer.alloc(65537));
-        if (kind === 'mode')
-            fs.chmodSync(d.pinPath, 0o644);
-        if (kind === 'symlink') {
-            fs.renameSync(d.pinPath, d.pinPath + '.real');
-            fs.symlinkSync(d.pinPath + '.real', d.pinPath);
+        finally {
+            d.cleanup();
         }
-        if (kind === 'hardlink')
-            fs.linkSync(d.pinPath, d.pinPath + '.link');
-        if (kind === 'directory') {
-            fs.unlinkSync(d.pinPath);
-            fs.mkdirSync(d.pinPath);
+    });
+    it.each(['utf8', 'empty', 'over', 'mode', 'symlink', 'hardlink', 'directory', 'alias'] as const)('rejects unsafe pins %s', kind => {
+        const d = disk();
+        try {
+            if (kind === 'utf8')
+                d.save(d.pinPath, Buffer.from([255]));
+            if (kind === 'empty')
+                d.save(d.pinPath, '');
+            if (kind === 'over')
+                d.save(d.pinPath, Buffer.alloc(65537));
+            if (kind === 'mode')
+                fs.chmodSync(d.pinPath, 0o644);
+            if (kind === 'symlink') {
+                fs.renameSync(d.pinPath, d.pinPath + '.real');
+                fs.symlinkSync(d.pinPath + '.real', d.pinPath);
+            }
+            if (kind === 'hardlink')
+                fs.linkSync(d.pinPath, d.pinPath + '.link');
+            if (kind === 'directory') {
+                fs.unlinkSync(d.pinPath);
+                fs.mkdirSync(d.pinPath);
+            }
+            if (kind === 'alias')
+                d.args[1] = d.pinPath.replace('/pins.json', '/../protected/pins.json');
+            expect(run(d.args).code).toBe(1);
+            if (kind === 'over')
+                expect(result(d.args).reason).toBe('input_limit');
         }
-        if (kind === 'alias')
-            d.args[1] = d.pinPath.replace('/pins.json', '/../protected/pins.json');
-        expect(run(d.args).code).toBe(1);
-    }
-    finally {
-        d.cleanup();
-    } });
-    it.each(['read', 'close', 'enumeration', 'descriptor', 'eof', 'inventory'] as const)('fails closed on injected %s fault', kind => { const d = disk(); try {
-        let opens = 0;
-        const io: Reader = { ...fs, readSync: ((...a: Parameters<typeof fs.readSync>) => { if (kind === 'read')
-                throw Error('SECRET'); if (kind === 'eof')
-                return 0; return fs.readSync(...a); }) as typeof fs.readSync, closeSync: fd => { fs.closeSync(fd); if (kind === 'close')
-                throw Error('SECRET'); }, opendirSync: (...a: Parameters<typeof fs.opendirSync>) => { if (kind === 'enumeration')
-                throw Error('SECRET'); if (kind === 'inventory' && ++opens === 2)
-                d.save(join(d.evidence, 'extra'), 'x'); return fs.opendirSync(...a); }, fstatSync: ((...a: Parameters<typeof fs.fstatSync>) => { const s = fs.fstatSync(...a); return kind === 'descriptor' ? { ...s, ino: BigInt(0) } : s; }) as typeof fs.fstatSync };
-        expect(run(d.args, io).code).toBe(1);
-        expect(run(d.args, io).line).not.toContain('SECRET');
-    }
-    finally {
-        d.cleanup();
-    } });
+        finally {
+            d.cleanup();
+        }
+    });
+    it.each(['read', 'close', 'enumeration', 'descriptor', 'eof', 'inventory'] as const)('fails closed on injected %s fault', kind => {
+        const d = disk();
+        try {
+            let opens = 0;
+            const io: Reader = { ...fs, readSync: ((...a: Parameters<typeof fs.readSync>) => {
+                    if (kind === 'read')
+                        throw Error('SECRET');
+                    if (kind === 'eof')
+                        return 0;
+                    return fs.readSync(...a);
+                }) as typeof fs.readSync, closeSync: fd => {
+                    fs.closeSync(fd);
+                    if (kind === 'close')
+                        throw Error('SECRET');
+                }, opendirSync: (...a: Parameters<typeof fs.opendirSync>) => {
+                    if (kind === 'enumeration')
+                        throw Error('SECRET');
+                    if (kind === 'inventory' && ++opens === 2)
+                        d.save(join(d.evidence, 'extra'), 'x');
+                    return fs.opendirSync(...a);
+                }, fstatSync: ((...a: Parameters<typeof fs.fstatSync>) => {
+                    const s = fs.fstatSync(...a);
+                    return kind === 'descriptor' ? { ...s, ino: BigInt(0) } : s;
+                }) as typeof fs.fstatSync };
+            expect(run(d.args, io).code).toBe(1);
+            expect(run(d.args, io).line).not.toContain('SECRET');
+        }
+        finally {
+            d.cleanup();
+        }
+    });
     it('output failures remain nonzero without a fallback stream', () => {
         let code = 0;
         let handler: (() => void) | undefined;
-        const output = { on: (_event: string, cb: () => void) => { handler = cb; return output; }, write: () => { throw Error('SECRET'); } };
-        emit([], output as unknown as Pick<NodeJS.WriteStream, 'on' | 'write'>, c => { code = c; });
+        const output = { on: (_event: string, cb: () => void) => {
+                handler = cb;
+                return output;
+            }, write: () => {
+                throw Error('SECRET');
+            } };
+        emit([], output as unknown as Pick<NodeJS.WriteStream, 'on' | 'write'>, c => {
+            code = c;
+        });
         expect(code).toBe(1);
         code = 0;
         handler!();
@@ -479,130 +550,193 @@ describe('protected restore CLI', () => {
             d.cleanup();
         }
     });
-    it('rejects bounded raw inventory overflow', () => { const d = disk(); try {
-        for (let i = 0; i < 17; i++)
-            d.save(join(d.evidence, 'extra' + i), 'x');
-        expect(result(d.args).reason).toBe('invalid_inventory');
-    }
-    finally {
-        d.cleanup();
-    } });
-    it('checks directory protection and pin precedence', () => { const d = disk(); try {
-        fs.chmodSync(d.evidence, 0o755);
-        expect(result(d.args).reason).toBe('unsafe_input');
-        d.save(d.pinPath, 'SECRET');
-        expect(result(d.args).reason).toBe('invalid_pins');
-        fs.chmodSync(d.pinPath, 0o644);
-        expect(result(d.args).reason).toBe('unsafe_input');
-    }
-    finally {
-        d.cleanup();
-    } });
-    it('rejects aggregate evidence overflow before reads', () => { const d = disk(); try {
-        const p = join(d.evidence, 'manifest.bin');
-        fs.truncateSync(p, 67108864);
-        expect(result(d.args).reason).toBe('input_limit');
-        fs.truncateSync(p, 67108865);
-        expect(result(d.args).reason).toBe('input_limit');
-    }
-    finally {
-        d.cleanup();
-    } });
-    it('rejects changed path and descriptor at final recheck', () => { const d = disk(); try {
-        let calls = 0;
-        const io: Reader = { ...fs, fstatSync: ((...a: Parameters<typeof fs.fstatSync>) => { const st = fs.fstatSync(...a); if (++calls === 32)
-                return { ...st, ino: BigInt(0) }; return st; }) as typeof fs.fstatSync };
-        expect(run(d.args, io).code).toBe(1);
-    }
-    finally {
-        d.cleanup();
-    } });
-    it('does not admit crossed independent bindings', () => { const d = disk(); try {
-        d.pins.continuity = { ...d.pins.continuity, preflight: { ...d.pins.continuity.preflight, attempt: ref(1) } };
-        d.save(d.pinPath, JSON.stringify(d.pins) + '\n');
-        expect(run(d.args).code).toBe(1);
-    }
-    finally {
-        d.cleanup();
-    } });
-    it('rejects unavailable effective-user safeguard', () => { const d = disk(); try {
-        const spy = vi.spyOn(process, 'geteuid').mockReturnValue(undefined as unknown as number);
+    it('rejects bounded raw inventory overflow', () => {
+        const d = disk();
         try {
+            for (let i = 0; i < 17; i++)
+                d.save(join(d.evidence, 'extra' + i), 'x');
+            expect(result(d.args).reason).toBe('invalid_inventory');
+        }
+        finally {
+            d.cleanup();
+        }
+    });
+    it('checks directory protection and pin precedence', () => {
+        const d = disk();
+        try {
+            fs.chmodSync(d.evidence, 0o755);
+            expect(result(d.args).reason).toBe('unsafe_input');
+            d.save(d.pinPath, 'SECRET');
+            expect(result(d.args).reason).toBe('invalid_pins');
+            fs.chmodSync(d.pinPath, 0o644);
             expect(result(d.args).reason).toBe('unsafe_input');
         }
         finally {
-            spy.mockRestore();
+            d.cleanup();
         }
-    }
-    finally {
-        d.cleanup();
-    } });
-    it('rejects native case aliases', () => { const d = disk(); try {
-        d.args[1] = d.pinPath.replace('pins.json', 'PINS.JSON');
-        expect(result(d.args).reason).toBe('unsafe_input');
-    }
-    finally {
-        d.cleanup();
-    } });
-    it('rejects pin directory overlap', () => { const d = disk(); try {
-        d.args[3] = d.pinPath.slice(0, d.pinPath.lastIndexOf('/'));
-        expect(result(d.args).reason).toBe('unsafe_input');
-    }
-    finally {
-        d.cleanup();
-    } });
-    it('rejects nonprivate pin directory', () => { const d = disk(); try {
-        fs.chmodSync(d.pinPath.slice(0, d.pinPath.lastIndexOf('/')), 0o755);
-        expect(result(d.args).reason).toBe('unsafe_input');
-    }
-    finally {
-        d.cleanup();
-    } });
-    it('rejects an aliased device inode even when link metadata claims one', () => { const d = disk(); try {
-        const original = fs.lstatSync(d.pinPath, { bigint: true });
-        const io: Reader = { ...fs, lstatSync: ((path: fs.PathLike, opts: {
-                bigint: true;
-            }) => { const st = fs.lstatSync(path, opts); return String(path).endsWith('baseline.json') ? Object.assign(Object.create(Object.getPrototypeOf(st)), st, { dev: original.dev, ino: original.ino }) : st; }) as typeof fs.lstatSync };
-        expect(result(d.args, io).reason).toBe('unsafe_input');
-    }
-    finally {
-        d.cleanup();
-    } });
-    it('rejects bytes beyond declared EOF', () => { const d = disk(); try {
-        const io: Reader = { ...fs, readSync: ((fd: number, b: NodeJS.ArrayBufferView, o: number, n: number, p: number | null) => n === 1 ? 1 : fs.readSync(fd, b, o, n, p)) as typeof fs.readSync };
-        expect(result(d.args, io).reason).toBe('unsafe_input');
-    }
-    finally {
-        d.cleanup();
-    } });
-    it('rejects changed inventory at final enumeration', () => { const d = disk(); try {
-        let count = 0;
-        const io: Reader = { ...fs, opendirSync: ((...a: Parameters<typeof fs.opendirSync>) => { if (++count === 2)
-                fs.unlinkSync(join(d.evidence, 'numeric.json')); return fs.opendirSync(...a); }) as typeof fs.opendirSync };
-        expect(result(d.args, io).reason).toBe('invalid_inventory');
-    }
-    finally {
-        d.cleanup();
-    } });
-    it('rejects path substitution after reads', () => { const d = disk(); try {
-        let count = 0;
-        const io: Reader = { ...fs, opendirSync: ((...a: Parameters<typeof fs.opendirSync>) => { if (++count === 2)
-                fs.chmodSync(join(d.evidence, 'baseline.json'), 0o400); return fs.opendirSync(...a); }) as typeof fs.opendirSync };
-        expect(result(d.args, io).reason).toBe('unsafe_input');
-    }
-    finally {
-        d.cleanup();
-    } });
-    it('rejects changed directory metadata at final recheck', () => { const d = disk(); try {
-        let count = 0;
-        const io: Reader = { ...fs, opendirSync: ((...a: Parameters<typeof fs.opendirSync>) => { if (++count === 2)
-                fs.chmodSync(d.evidence, 0o500); return fs.opendirSync(...a); }) as typeof fs.opendirSync };
-        expect(result(d.args, io).reason).toBe('unsafe_input');
-    }
-    finally {
-        fs.chmodSync(d.evidence, 0o700);
-        d.cleanup();
-    } });
+    });
+    it('rejects aggregate evidence overflow before reads', () => {
+        const d = disk();
+        try {
+            const p = join(d.evidence, 'manifest.bin');
+            fs.truncateSync(p, 67108864);
+            expect(result(d.args).reason).toBe('input_limit');
+            fs.truncateSync(p, 67108865);
+            expect(result(d.args).reason).toBe('input_limit');
+        }
+        finally {
+            d.cleanup();
+        }
+    });
+    it('rejects changed path and descriptor at final recheck', () => {
+        const d = disk();
+        try {
+            let calls = 0;
+            const io: Reader = { ...fs, fstatSync: ((...a: Parameters<typeof fs.fstatSync>) => {
+                    const st = fs.fstatSync(...a);
+                    if (++calls === 32)
+                        return { ...st, ino: BigInt(0) };
+                    return st;
+                }) as typeof fs.fstatSync };
+            expect(run(d.args, io).code).toBe(1);
+        }
+        finally {
+            d.cleanup();
+        }
+    });
+    it('does not admit crossed independent bindings', () => {
+        const d = disk();
+        try {
+            d.pins.continuity = { ...d.pins.continuity, preflight: { ...d.pins.continuity.preflight, attempt: ref(1) } };
+            d.save(d.pinPath, JSON.stringify(d.pins) + '\n');
+            expect(run(d.args).code).toBe(1);
+        }
+        finally {
+            d.cleanup();
+        }
+    });
+    it('rejects unavailable effective-user safeguard', () => {
+        const d = disk();
+        try {
+            const spy = vi.spyOn(process, 'geteuid').mockReturnValue(undefined as unknown as number);
+            try {
+                expect(result(d.args).reason).toBe('unsafe_input');
+            }
+            finally {
+                spy.mockRestore();
+            }
+        }
+        finally {
+            d.cleanup();
+        }
+    });
+    it('rejects native case aliases', () => {
+        const d = disk();
+        try {
+            d.args[1] = d.pinPath.replace('pins.json', 'PINS.JSON');
+            const expectedReason = fs.existsSync(d.args[1]) ? 'unsafe_input' : 'unreadable';
+            expect(result(d.args).reason).toBe(expectedReason);
+            d.args[1] = d.pinPath;
+            const realpath = Object.assign((path: fs.PathLike) => fs.realpathSync(path), { native: (path: fs.PathLike) => String(path) === d.pinPath ? d.pinPath + '.alias' : fs.realpathSync.native(path) });
+            const io: Reader = { ...fs, realpathSync: realpath as typeof fs.realpathSync };
+            expect(result(d.args, io).reason).toBe('unsafe_input');
+        }
+        finally {
+            d.cleanup();
+        }
+    });
+    it('rejects pin directory overlap', () => {
+        const d = disk();
+        try {
+            d.args[3] = d.pinPath.slice(0, d.pinPath.lastIndexOf('/'));
+            expect(result(d.args).reason).toBe('unsafe_input');
+        }
+        finally {
+            d.cleanup();
+        }
+    });
+    it('rejects nonprivate pin directory', () => {
+        const d = disk();
+        try {
+            fs.chmodSync(d.pinPath.slice(0, d.pinPath.lastIndexOf('/')), 0o755);
+            expect(result(d.args).reason).toBe('unsafe_input');
+        }
+        finally {
+            d.cleanup();
+        }
+    });
+    it('rejects an aliased device inode even when link metadata claims one', () => {
+        const d = disk();
+        try {
+            const original = fs.lstatSync(d.pinPath, { bigint: true });
+            const io: Reader = { ...fs, lstatSync: ((path: fs.PathLike, opts: {
+                    bigint: true;
+                }) => {
+                    const st = fs.lstatSync(path, opts);
+                    return String(path).endsWith('baseline.json') ? Object.assign(Object.create(Object.getPrototypeOf(st)), st, { dev: original.dev, ino: original.ino }) : st;
+                }) as typeof fs.lstatSync };
+            expect(result(d.args, io).reason).toBe('unsafe_input');
+        }
+        finally {
+            d.cleanup();
+        }
+    });
+    it('rejects bytes beyond declared EOF', () => {
+        const d = disk();
+        try {
+            const io: Reader = { ...fs, readSync: ((fd: number, b: NodeJS.ArrayBufferView, o: number, n: number, p: number | null) => n === 1 ? 1 : fs.readSync(fd, b, o, n, p)) as typeof fs.readSync };
+            expect(result(d.args, io).reason).toBe('unsafe_input');
+        }
+        finally {
+            d.cleanup();
+        }
+    });
+    it('rejects changed inventory at final enumeration', () => {
+        const d = disk();
+        try {
+            let count = 0;
+            const io: Reader = { ...fs, opendirSync: ((...a: Parameters<typeof fs.opendirSync>) => {
+                    if (++count === 2)
+                        fs.unlinkSync(join(d.evidence, 'numeric.json'));
+                    return fs.opendirSync(...a);
+                }) as typeof fs.opendirSync };
+            expect(result(d.args, io).reason).toBe('invalid_inventory');
+        }
+        finally {
+            d.cleanup();
+        }
+    });
+    it('rejects path substitution after reads', () => {
+        const d = disk();
+        try {
+            let count = 0;
+            const io: Reader = { ...fs, opendirSync: ((...a: Parameters<typeof fs.opendirSync>) => {
+                    if (++count === 2)
+                        fs.chmodSync(join(d.evidence, 'baseline.json'), 0o400);
+                    return fs.opendirSync(...a);
+                }) as typeof fs.opendirSync };
+            expect(result(d.args, io).reason).toBe('unsafe_input');
+        }
+        finally {
+            d.cleanup();
+        }
+    });
+    it('rejects changed directory metadata at final recheck', () => {
+        const d = disk();
+        try {
+            let count = 0;
+            const io: Reader = { ...fs, opendirSync: ((...a: Parameters<typeof fs.opendirSync>) => {
+                    if (++count === 2)
+                        fs.chmodSync(d.evidence, 0o500);
+                    return fs.opendirSync(...a);
+                }) as typeof fs.opendirSync };
+            expect(result(d.args, io).reason).toBe('unsafe_input');
+        }
+        finally {
+            fs.chmodSync(d.evidence, 0o700);
+            d.cleanup();
+        }
+    });
     it('executes the real main entry with fixed stdout', async () => {
         const original = process.argv, originalCode = process.exitCode;
         const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
@@ -627,52 +761,88 @@ describe('protected restore CLI', () => {
             const path = join(d.evidence, 'numeric.json');
             fs.unlinkSync(path);
             execFileSync('/usr/bin/mkfifo', [path]);
-            const p = spawnSync(process.execPath, [resolve('scripts/c4/restore-target-cli.mts'), ...d.args], {encoding:'utf8',timeout:5000});
-            expect(p.error).toBeUndefined(); expect(p.status).toBe(1); expect(p.stderr).toBe(''); expect(JSON.parse(p.stdout).reason).toBe('unsafe_input');
-        } finally { d.cleanup(); }
+            const p = spawnSync(process.execPath, [resolve('scripts/c4/restore-target-cli.mts'), ...d.args], { encoding: 'utf8', timeout: 5000 });
+            expect(p.error).toBeUndefined();
+            expect(p.status).toBe(1);
+            expect(p.stderr).toBe('');
+            expect(JSON.parse(p.stdout).reason).toBe('unsafe_input');
+        }
+        finally {
+            d.cleanup();
+        }
     });
     it('keeps inclusive byte limits distinct from malformed content', () => {
         const d = disk();
         try {
             const original = fs.readFileSync(d.pinPath);
-            d.save(d.pinPath, Buffer.alloc(65536, 32)); expect(result(d.args).reason).toBe('invalid_pins');
+            d.save(d.pinPath, Buffer.alloc(65536, 32));
+            expect(result(d.args).reason).toBe('invalid_pins');
             d.save(d.pinPath, original);
-            const path = join(d.evidence,'manifest.bin');
-            const other = fs.readdirSync(d.evidence).filter(n=>n!=='manifest.bin').reduce((sum,n)=>sum+fs.statSync(join(d.evidence,n)).size,0);
-            fs.truncateSync(path,67108864-other); expect(result(d.args).reason).not.toBe('input_limit');
-            fs.truncateSync(path,67108865-other); expect(result(d.args).reason).toBe('input_limit');
-        } finally { d.cleanup(); }
+            const path = join(d.evidence, 'manifest.bin');
+            const other = fs.readdirSync(d.evidence).filter(n => n !== 'manifest.bin').reduce((sum, n) => sum + fs.statSync(join(d.evidence, n)).size, 0);
+            fs.truncateSync(path, 67108864 - other);
+            expect(result(d.args).reason).not.toBe('input_limit');
+            fs.truncateSync(path, 67108865 - other);
+            expect(result(d.args).reason).toBe('input_limit');
+        }
+        finally {
+            d.cleanup();
+        }
     });
     it('rejects unknown fields escaped duplicates and malformed Unicode pins', () => {
-        const d=disk();
+        const d = disk();
         try {
-            const original=JSON.stringify(d.pins)+'\n';
-            for(const content of [original.replace('"version":1','"version":1,"unknown":null'),original.replace('"version":1','"version":1,"\\u0076ersion":1'),original.replace('SYNTHETIC_OWNER','\\ud800'), '\ufeff'+original]) {
-                d.save(d.pinPath,content);expect(result(d.args).reason).toBe('invalid_pins');
+            const original = JSON.stringify(d.pins) + '\n';
+            for (const content of [original.replace('"version":1', '"version":1,"unknown":null'), original.replace('"version":1', '"version":1,"\\u0076ersion":1'), original.replace('SYNTHETIC_OWNER', '\\ud800'), '\ufeff' + original]) {
+                d.save(d.pinPath, content);
+                expect(result(d.args).reason).toBe('invalid_pins');
             }
-        } finally { d.cleanup(); }
+        }
+        finally {
+            d.cleanup();
+        }
     });
-
     it('preserves rollback controls and isolates conflicting bytes pins or both', () => {
-        for(const [phase,i,residual] of [['pre_put',1,false],['pre_commit',3,true]] as const) {
-            const d=disk(phase);
+        for (const [phase, i, residual] of [['pre_put', 1, false], ['pre_commit', 3, true]] as const) {
+            const d = disk(phase);
             try {
-                d.f.states[i].observations.retained_roasts.value![0].operator_rating=4; refresh(d.f);
-                d.pins.continuity=d.f.expectation;
-                d.save(join(d.evidence,'continuity.json'),d.f.inputs.continuity);
-                d.save(join(d.evidence,phase+'.state.json'),d.f.inputs.observations[i].state!);
-                d.save(d.pinPath,JSON.stringify(d.pins)+'\n');
-                const control=result(d.args);expect(control).toMatchObject({reason:'retained_roasts_mismatch',responsibility:'rollback_rows',stageResidual:residual});
-                for(const [bytes,pins] of [[true,false],[false,true],[true,true]]) {
-                    if(bytes)d.save(join(d.evidence,'numeric.json'),d.bytes);else if(fs.existsSync(join(d.evidence,'numeric.json')))fs.unlinkSync(join(d.evidence,'numeric.json'));
-                    d.pins.numeric=pins?{numericDigest:hash(d.bytes),query:ref(12000)}:null;d.save(d.pinPath,JSON.stringify(d.pins)+'\n');
-                    expect(result(d.args)).toEqual({...control,responsibility:'isolate_target',stageResidual:true});
+                d.f.states[i].observations.retained_roasts.value![0].operator_rating = 4;
+                refresh(d.f);
+                d.pins.continuity = d.f.expectation;
+                d.save(join(d.evidence, 'continuity.json'), d.f.inputs.continuity);
+                d.save(join(d.evidence, phase + '.state.json'), d.f.inputs.observations[i].state!);
+                d.save(d.pinPath, JSON.stringify(d.pins) + '\n');
+                const control = result(d.args);
+                expect(control).toMatchObject({ reason: 'retained_roasts_mismatch', responsibility: 'rollback_rows', stageResidual: residual });
+                for (const [bytes, pins] of [[true, false], [false, true], [true, true]]) {
+                    if (bytes)
+                        d.save(join(d.evidence, 'numeric.json'), d.bytes);
+                    else if (fs.existsSync(join(d.evidence, 'numeric.json')))
+                        fs.unlinkSync(join(d.evidence, 'numeric.json'));
+                    d.pins.numeric = pins ? { numericDigest: hash(d.bytes), query: ref(12000) } : null;
+                    d.save(d.pinPath, JSON.stringify(d.pins) + '\n');
+                    expect(result(d.args)).toEqual({ ...control, responsibility: 'isolate_target', stageResidual: true });
                 }
-            } finally {d.cleanup();}
+            }
+            finally {
+                d.cleanup();
+            }
         }
     });
     it('direct process rejects with exit one or two and redacts both streams', () => {
-        const d=disk();try {for(const [args,code] of [[['SECRET'],2],[d.args,1]] as const) {d.save(d.pinPath,'SECRET');const p=spawnSync(process.execPath,[resolve('scripts/c4/restore-target-cli.mts'),...args],{encoding:'utf8'});expect(p.status).toBe(code);expect(p.stderr).toBe('');expect(p.stdout).not.toContain('SECRET');expect(Object.keys(JSON.parse(p.stdout))).toEqual(['check','phase','reason','outcome','responsibility','stageResidual','keepWritersDisconnected','outstanding']);}}finally{d.cleanup();}
+        const d = disk();
+        try {
+            for (const [args, code] of [[['SECRET'], 2], [d.args, 1]] as const) {
+                d.save(d.pinPath, 'SECRET');
+                const p = spawnSync(process.execPath, [resolve('scripts/c4/restore-target-cli.mts'), ...args], { encoding: 'utf8' });
+                expect(p.status).toBe(code);
+                expect(p.stderr).toBe('');
+                expect(p.stdout).not.toContain('SECRET');
+                expect(Object.keys(JSON.parse(p.stdout))).toEqual(['check', 'phase', 'reason', 'outcome', 'responsibility', 'stageResidual', 'keepWritersDisconnected', 'outstanding']);
+            }
+        }
+        finally {
+            d.cleanup();
+        }
     });
-
 });
