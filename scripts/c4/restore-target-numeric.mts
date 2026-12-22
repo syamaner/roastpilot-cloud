@@ -58,8 +58,25 @@ function matches(observed: string | null, expected: string | number | null, squa
   const lo = compare(exact, lower), hi = compare(exact, upper), even = (bits(n) & BigInt(1)) === BigInt(0);
   return (lo > 0 || (lo === 0 && even)) && (hi < 0 || (hi === 0 && even));
 }
+// Clone ordinary records once, then detach every byte view (including shared buffers).
+function snapshot(inputs: TargetContinuityInputs): TargetContinuityInputs {
+  const value = structuredClone(inputs);
+  return {
+    capture: Uint8Array.from(value.capture), manifest: Uint8Array.from(value.manifest),
+    graph: Uint8Array.from(value.graph), reconciliation: Uint8Array.from(value.reconciliation),
+    baseline: Uint8Array.from(value.baseline), preflight: Uint8Array.from(value.preflight), continuity: Uint8Array.from(value.continuity),
+    observations: value.observations.map(s => ({ state: s.state === null ? null : Uint8Array.from(s.state), supplement: s.supplement === null ? null : Uint8Array.from(s.supplement) })),
+  };
+}
+const snapshotFailure: TargetContinuityResult = {
+  phase: "preflight", check: "continuity", outcome: "evidence_rejected", reason: "upstream_rejected",
+  responsibility: "isolate_target", stageResidual: true, keepWritersDisconnected: true,
+  outstanding: ["original_and_current_source", "stable_history_through_put_and_commit", "target_and_role", "same_name_dr_approval", "actual_phase_timing", "uninterrupted_write_session_and_transaction", "commit_success_and_linkage", "read_only_verification", "disconnected_writers", "complete_listings", "artifact_row_path_mapping_and_checksum_acquisition", "additional_variant_scope", "thirty_day_observation_clock", "summary_arithmetic", "numeric_3_5", "live_qualification"],
+};
 /** Compare independently bound numeric evidence only after verifying the original chain. */
 export function verifyTargetNumeric(inputs: TargetContinuityInputs, expected: TargetContinuityExpected, numeric: Uint8Array | null, numericExpected: TargetNumericExpected | null): TargetNumericResult {
+  try { inputs = snapshot(inputs); expected = structuredClone(expected); }
+  catch { return { ...snapshotFailure, outstanding: [...snapshotFailure.outstanding] }; }
   const upstream = verifyTargetContinuity(inputs, expected);
   try {
     const finish = (reason: NumericReason, outcome: TargetNumericResult["outcome"] = "evidence_rejected"): TargetNumericResult => ({
@@ -71,13 +88,14 @@ export function verifyTargetNumeric(inputs: TargetContinuityInputs, expected: Ta
     if (upstream.outcome !== "target_continuity_structurally_matched") return upstream;
     if (upstream.phase !== "post_restore") return { ...upstream, outcome: "evidence_incomplete", reason: "numeric_pending" };
     if (numeric === null) return finish("numeric_missing", "evidence_incomplete");
-    const binding = independent.safeParse(numericExpected);
+    const numericBytes = Uint8Array.from(numeric);
+    const binding = independent.safeParse(structuredClone(numericExpected));
     if (!binding.success) return finish("independent_binding_mismatch");
-    const parsed = recordSchema.safeParse(decode(numeric));
+    const parsed = recordSchema.safeParse(decode(numericBytes));
     if (!parsed.success) return finish("schema");
     const record = parsed.data, encoded = baselineBytes(record);
-    if (encoded.length !== numeric.length || !encoded.every((byte, i) => byte === numeric[i])) return finish("not_canonical");
-    if (sha256Hex(numeric) !== binding.data.numericDigest) return finish("numeric_digest_mismatch");
+    if (encoded.length !== numericBytes.length || !encoded.every((byte, i) => byte === numericBytes[i])) return finish("not_canonical");
+    if (sha256Hex(numericBytes) !== binding.data.numericDigest) return finish("numeric_digest_mismatch");
     if ([[record.attempt, expected.preflight.attempt], [record.target_db, expected.preflight.target_db],
       [record.baseline, expected.baselineDigest], [record.preflight, expected.preflightDigest], [record.continuity, expected.continuityDigest],
       [record.session, expected.readSession], [record.transaction, expected.readTransaction],

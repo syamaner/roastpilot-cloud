@@ -56,3 +56,11 @@ incomplete. Other status/value combinations reject. Groups without contributing
 roasts remain present with both counts zero and all eight metrics null.
 Temperature metrics use one operand per contributing roast; repeated review
 scores affect only the score mean. Null operands are excluded per column.
+
+Before chain verification, the verifier takes one ordinary-data snapshot of
+predecessor inputs and expectations. It detaches every byte view, including
+shared buffers. Chain verification and numeric comparison consume that same
+snapshot; accessor-backed replacements cannot change the baseline or query
+inventory between checks. Numeric bytes and their independent pins are copied
+only after predecessor precedence permits numeric work. Snapshot failures use
+fixed redacted continuity diagnostics with isolation and retained stage duties.

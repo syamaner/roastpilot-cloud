@@ -30,14 +30,26 @@ function independentRows() {
   };
 }
 
-type Mode = "default" | "empty" | "split" | "withdrawn" | "anchors";
-function source(temps: readonly [string, string], mode: Mode) {
+type Mode = "default" | "empty" | "split" | "withdrawn" | "anchors" | "four";
+function source(temps: readonly string[], mode: Mode) {
   const f = fixture();
+  if (mode === "four") {
+    for (const id of ["D", "E"]) {
+      const r = { ...structuredClone(f.g.roasts[2]), id, idempotency_key: "synthetic-key-" + id, public_slug: "synthetic-slug-" + id };
+      f.g.roasts.push(r); f.g.telemetry.push({ ...f.g.telemetry[2], roast_id: id }); f.g.reviews.push({ roast_id: id, score: 3 });
+      const revisions = f.g.revisions.filter(r => r.cloud_roast_id === "C").map(r => ({ ...r, cloud_roast_id: id }));
+      f.g.revisions.push(...revisions); f.p.revisions!.push(...structuredClone(revisions));
+      f.u.presence.rows.push({ row: frame(id), present: "100100" });
+    }
+    for (const i of [0, 1, 3]) { f.u.counts[i].rows = 5; f.u.exports[i].files[0].rows = 5; }
+    f.u.counts[7].rows = 15; f.u.exports[7].files[0].rows = 15;
+    f.u.profiles[0].rows_covered = f.u.profiles[1].rows_covered = 5;
+  }
   for(const row of f.g.roasts.filter(x=>x.id!=="B")){
     for(const i of [0,3])Object.assign(row.paths[i],{state:"string",text:i===0?"1970-01-01T00:00:00Z":"1970-01-01T00:00:01Z"});
-    f.g.telemetry.find(t=>t.roast_id===row.id)!.bean_temp_c=temps[row.id==="A"?0:1];
+    f.g.telemetry.find(t=>t.roast_id===row.id)!.bean_temp_c=temps[["A", "C", "D", "E"].indexOf(row.id)];
   }
-  f.u.profiles[0].paths[0].count=f.u.profiles[0].paths[3].count=2;
+  f.u.profiles[0].paths[0].count=f.u.profiles[0].paths[3].count=mode === "four" ? 4 : 2;
   for(const item of f.u.presence.rows)if(item.present!=="010000")item.present="100100";
   if (mode === "anchors") {
     for (const r of f.g.roasts.filter(r => r.id !== "B")) {
@@ -52,6 +64,7 @@ function source(temps: readonly [string, string], mode: Mode) {
   if (mode === "empty") for (const r of f.g.roasts) r.bean_origin = null as unknown as string;
   if (mode === "split") { f.g.roasts[0].bean_origin = '"|x'; f.g.roasts[2].bean_origin = "0|x"; }
   if (mode === "withdrawn") for (const r of f.g.roasts) r.contributed_to_learning = false;
+  f.u.presence.rows.sort((a, b) => a.row < b.row ? -1 : 1);
   rebind(f);
   for (const artifact of f.g.artifacts) {
     const parent = f.g.roasts.find(r => r.id === artifact.roast_id)!;
@@ -103,11 +116,11 @@ function observedValues(emptyStage: boolean) {
 }
 
 
-function sample(last: ContinuityPhase = "post_restore", readTransaction: string | null = null, temps: readonly [string, string] = ["160", "160.1"], readSession = ref(9900), mode: Mode = "default") {
+function sample(last: ContinuityPhase = "post_restore", readTransaction: string | null = null, temps: readonly string[] = ["160", "160.1"], readSession = ref(9900), mode: Mode = "default") {
   const f = source(temps, mode), upstream = { capture: captureBytes(f), manifest, graph: canonical(f.g), reconciliation: canonical(f.p) };
   const reconciliation = expected(f);
   const derived = producer.deriveBaseline(reconcile(upstream.capture, upstream.manifest, upstream.graph, upstream.reconciliation, reconciliation));
-  if (derived.verdict.verdict !== "baseline_derived" || !derived.bytes) throw Error("synthetic fixture must derive");
+  if (derived.verdict.verdict !== "baseline_derived" || !derived.bytes) throw Error("synthetic fixture must derive: " + JSON.stringify(derived.verdict));
   const preflight: TargetPreflightExpected = {
     cloud_commit: "e".repeat(40), plan_commit: "f".repeat(40), source_db: "ROASTPILOT_DEV", target_db: "_RECOVERY$01",
     capture: reconciliation.capture, manifest: reconciliation.manifest, attempt: reconciliation.attempt,
@@ -128,15 +141,20 @@ function sample(last: ContinuityPhase = "post_restore", readTransaction: string 
     session: phase === "post_restore" ? expectation.readSession : preflight.session,
     transaction: phase === "post_restore" ? readTransaction : preflight.transaction,
     observations: {
-      retained_roasts: observed(2000 + i * 100, independentRows().retained_roasts.map(r => ({ ...r, contributed_to_learning: mode !== "withdrawn" }))),
+      retained_roasts: observed(2000 + i * 100, [...independentRows().retained_roasts, ...(mode === "four" ? ["D", "E"].map(id => ({ ...independentRows().retained_roasts[1], id, idempotency_key: "synthetic-key-" + id, public_slug: "synthetic-slug-" + id, operator_rating: 3 })) : [])].map(r => ({ ...r, contributed_to_learning: mode !== "withdrawn" }))),
       tombstones: observed(2001 + i * 100, independentRows().tombstones),
-      revisions: observed(2002 + i * 100, independentRows().revisions),
-      counts: observed(2003 + i * 100, { ...independentRows().counts, tasting_reviews: mode === "anchors" ? 3 : 2 }),
+      revisions: observed(2002 + i * 100, [...independentRows().revisions, ...(mode === "four" ? ["D", "E"].flatMap(id => independentRows().revisions.filter(r => r.cloud_roast_id === "C").map(r => ({ ...r, cloud_roast_id: id }))) : [])]),
+      counts: observed(2003 + i * 100, { ...independentRows().counts, ...(mode === "four" ? { cloud_roasts: 4, roast_telemetry: 4, tasting_reviews: 4, cloud_roast_field_revisions: 12 } : {}), tasting_reviews: mode === "anchors" ? 3 : mode === "four" ? 4 : 2 }),
     },
   }));
   const supplements = phases.map((phase, i) => {
     const v = observedValues(phase === "pre_put");
     v.profiles.value!.profiles[2].rows_covered = mode === "empty" ? 0 : mode === "split" ? 2 : 1;
+    if (mode === "four") {
+      v.profiles.value!.profiles[0].rows_covered = v.profiles.value!.profiles[1].rows_covered = 4;
+      for (const i of [0, 3]) v.profiles.value!.profiles[0].paths[i].count = 4;
+      v.presence.value!.rows.push(...["D", "E"].map(id => ({ row: frame(id), present: "100100" })));
+    }
     if (mode === "anchors") {
       v.profiles.value!.profiles[0].paths.forEach(p => { p.count = 2; });
       v.presence.value!.rows.forEach(p => { p.present = "111111"; });
@@ -268,7 +286,7 @@ describe("post-restore numeric evidence", () => {
   it("rejects numeric mismatch and retains isolation", () => { const c = numericCase(); Object.assign(c.record.observations.reference_summaries.value![0], { avg_rating: "4" }); expect(c.run()).toMatchObject({ reason: "numeric_mismatch", responsibility: "isolate_target", stageResidual: true }); });
   it("rejects null replacing populated metric", () => { const c = numericCase(); Object.assign(c.record.observations.reference_summaries.value![0], { avg_rating: null }); expect(c.run().reason).toBe("numeric_mismatch"); });
   it("rejects value replacing null metric", () => { const c = numericCase(); Object.assign(c.record.observations.reference_summaries.value![0], { first_crack_temp_avg_c: "0" }); expect(c.run().reason).toBe("numeric_mismatch"); });
-  it("rejects negative sample deviation", () => { const c = numericCase(); Object.assign(c.record.observations.reference_summaries.value![0], { drop_temp_stddev_c: "-0.07071067811865074" }); expect(c.run().reason).toBe("numeric_mismatch"); });
+  it("rejects negative sample deviation", () => { const c = numericCase(); Object.assign(c.record.observations.reference_summaries.value![0], { drop_temp_stddev_c: "-0.07071067811865073" }); expect(c.run().reason).toBe("numeric_mismatch"); });
   it.each(["NaN", "Infinity", "-Infinity", "160.050", "", " 3"])("rejects unsupported FLOAT %s", value => { const c = numericCase(); Object.assign(c.record.observations.reference_summaries.value![0], { avg_rating: value }); expect(c.run().reason).toBe("schema"); });
 });
 it("preserves failing earlier diagnostic while strengthening conflicting duties", () => {
@@ -336,7 +354,7 @@ it("redacts throwing independent phase without reflecting untrusted phase", () =
   const c = numericCase();
   const expected = { ...c.f.expectation, get lastPhase(): ContinuityPhase { throw Error("secret-phase"); } };
   const result = verifyTargetNumeric(c.f.inputs, expected, null, null);
-  expect(result).toMatchObject({ reason: "schema", phase: "preflight", responsibility: "isolate_target" });
+  expect(result).toMatchObject({ reason: "upstream_rejected", phase: "preflight", responsibility: "isolate_target" });
   expect(JSON.stringify(result)).not.toContain("secret-phase");
 });
 it("checks the protected exact variance against independent integer arithmetic", () => {
@@ -410,4 +428,167 @@ it("rejects malformed counts rather than treating them as FLOAT", () => {
     const c = numericCase(); Object.assign(c.record.observations.reference_summaries.value![0], { [field]: count });
     expect(c.run().reason).toBe("schema");
   }
+});
+it("uses one stable predecessor baseline despite numeric binding side effects", () => {
+  const c = numericCase(); Object.assign(c.record.observations.reference_summaries.value![0], { review_count: 99 });
+  const substitute = JSON.parse(new TextDecoder().decode(c.f.inputs.baseline)); substitute.reference_summaries[0].review_count = 99;
+  let swapped = false, reads = 0;
+  const inputs = { ...c.f.inputs, get baseline() { reads++; return swapped ? producer.baselineBytes(substitute) : c.f.inputs.baseline; } };
+  const bytes = producer.baselineBytes(c.record);
+  const binding = { numericDigest: hash(bytes), get query() { swapped = true; return ref(12000); } };
+  expect(verifyTargetNumeric(inputs, c.f.expectation, bytes, binding).reason).toBe("counts_mismatch");
+  expect(reads).toBe(1);
+});
+it("copies shared predecessor and numeric bytes before later accessors mutate them", () => {
+  const c = numericCase();
+  const shared = new Uint8Array(new SharedArrayBuffer(c.f.inputs.baseline.length)); shared.set(c.f.inputs.baseline);
+  const bytes = producer.baselineBytes(c.record), numeric = new Uint8Array(new SharedArrayBuffer(bytes.length)); numeric.set(bytes);
+  const bindings = { numericDigest: hash(bytes), get query() { shared.fill(0); numeric.fill(0); return ref(12000); } };
+  expect(verifyTargetNumeric({ ...c.f.inputs, baseline: shared }, c.f.expectation, numeric, bindings).outcome).toBe("target_numeric_matched");
+});
+it("preserves predecessor failure without reading numeric binding getters", () => {
+  const c = numericCase(); let read = false;
+  const expected = { ...c.f.expectation, get baselineDigest(): string { throw Error("private-upstream"); } };
+  const bindings = { get numericDigest(): string { read = true; throw Error("private-numeric"); }, query: ref(12000) };
+  const result = verifyTargetNumeric(c.f.inputs, expected, producer.baselineBytes(c.record), bindings);
+  expect(result).toMatchObject({ check: "continuity", reason: "upstream_rejected", responsibility: "isolate_target", stageResidual: true });
+  expect(read).toBe(false);
+  expect(JSON.stringify(result)).not.toContain("private-");
+});
+
+// Test-only exact binary rational recovery, independent of production helpers.
+type Fraction = { numerator: bigint; denominator: bigint };
+function exactTest(value: number): Fraction {
+  const buffer = new ArrayBuffer(8), view = new DataView(buffer); view.setFloat64(0, value);
+  const hi = view.getUint32(0), lo = view.getUint32(4), exponent = (hi >>> 20) & 2047;
+  const significand = BigInt(hi & 1048575) * BigInt(4294967296) + BigInt(lo) + (exponent ? BigInt(4503599627370496) : BigInt(0));
+  const power = exponent ? exponent - 1075 : -1074, sign = hi >>> 31 ? -BigInt(1) : BigInt(1);
+  return { numerator: sign * significand * (power > 0 ? BigInt(2) ** BigInt(power) : BigInt(1)), denominator: power < 0 ? BigInt(2) ** BigInt(-power) : BigInt(1) };
+}
+function bitHex(value: number): string { const v = new DataView(new ArrayBuffer(8)); v.setFloat64(0, value); return v.getBigUint64(0).toString(16).padStart(16, "0"); }
+it("pins binary64 hex and both adjacent deviation rejection oracles", () => {
+  expect(bitHex(160)).toBe("4064000000000000"); expect(bitHex(160.1)).toBe("4064033333333333");
+  expect(bitHex(0.07071067811865073)).toBe("3fb21a1851ff61e8");
+  expect(bitHex(0.07071067811865074)).toBe("3fb21a1851ff61e9");
+  const a = exactTest(160), b = exactTest(160.1);
+  const delta = b.numerator * a.denominator - a.numerator * b.denominator;
+  const denominator = BigInt(2) * (a.denominator * b.denominator) ** BigInt(2);
+  expect(delta ** BigInt(2) * BigInt("2475880078570760549798248448")).toBe(BigInt("12379400392852395374107689") * denominator);
+  const c = numericCase(); expect(c.run().outcome).toBe("target_numeric_matched");
+  for (const value of ["0.07071067811865071", "0.07071067811865074", "-0.07071067811865073"]) {
+    Object.assign(c.record.observations.reference_summaries.value![0], { drop_temp_stddev_c: value }); expect(c.run().reason).toBe("numeric_mismatch");
+  }
+});
+it("rounds squared midpoint ties with both even endpoints using four roasts", () => {
+  for (const [temperature, mean, deviation, rejected] of [["5e-324", "0", "0", "5e-324"], ["1.5e-323", "5e-324", "1e-323", "5e-324"]]) {
+    const c = numericCase(sample("post_restore", null, [temperature, "0", "0", "0"], ref(9900), "four"));
+    Object.assign(c.record.observations.reference_summaries.value![0], { roast_count: 4, review_count: 4, drop_temp_avg_c: mean, drop_temp_stddev_c: deviation });
+    expect(c.run().outcome).toBe("target_numeric_matched");
+    Object.assign(c.record.observations.reference_summaries.value![0], { drop_temp_stddev_c: rejected }); expect(c.run().reason).toBe("numeric_mismatch");
+  }
+});
+it("handles normal-subnormal tie cancellation and impossible finite deviation", () => {
+  for (const [temperatures, average, deviation] of [
+    [["2.2250738585072014e-308", "2.225073858507201e-308"], "2.2250738585072014e-308", "5e-324"],
+    [["-160", "160"], "0", "226.27416997969522"],
+    [["10000000000000000", "10000000000000002"], "10000000000000000", "1.4142135623730951"],
+  ] as const) {
+    const c = numericCase(sample("post_restore", null, temperatures));
+    Object.assign(c.record.observations.reference_summaries.value![0], { drop_temp_avg_c: average, drop_temp_stddev_c: deviation });
+    expect(c.run().outcome).toBe("target_numeric_matched");
+    Object.assign(c.record.observations.reference_summaries.value![0], { drop_temp_avg_c: temperatures[0] === "2.2250738585072014e-308" ? "2.225073858507201e-308" : "5" }); expect(c.run().reason).toBe("numeric_mismatch");
+  }
+  const c = numericCase(sample("post_restore", null, ["-1.7976931348623157e+308", "1.7976931348623157e+308"]));
+  for (const finite of ["0", "1", "1.7976931348623157e+308"]) {
+    Object.assign(c.record.observations.reference_summaries.value![0], { drop_temp_avg_c: "0", drop_temp_stddev_c: finite }); expect(c.run().reason).toBe("numeric_mismatch");
+  }
+});
+it("rejects minimum subnormal deviation for exact zero variance", () => {
+  const c = numericCase(sample("post_restore", null, ["0", "0"]));
+  Object.assign(c.record.observations.reference_summaries.value![0], { drop_temp_avg_c: "0", drop_temp_stddev_c: "0" }); expect(c.run().outcome).toBe("target_numeric_matched");
+  Object.assign(c.record.observations.reference_summaries.value![0], { drop_temp_stddev_c: "5e-324" }); expect(c.run().reason).toBe("numeric_mismatch");
+});
+it("rejects each isolated incorrect metric with a paired populated control", () => {
+  const c = numericCase(sample("post_restore", null, ["160", "160.1"], ref(9900), "anchors"));
+  const correct = { review_count: 3, avg_rating: "3.6666666666666665", first_crack_temp_avg_c: "160.05", first_crack_temp_stddev_c: "0.07071067811865073", drop_temp_avg_c: "160.05", drop_temp_stddev_c: "0.07071067811865073", development_percent_avg: "25", first_crack_time_avg_s: "1.233", total_time_avg_s: "600" };
+  for (const metric of ["avg_rating", "first_crack_temp_avg_c", "first_crack_temp_stddev_c", "drop_temp_avg_c", "drop_temp_stddev_c", "development_percent_avg", "first_crack_time_avg_s", "total_time_avg_s"] as const) {
+    Object.assign(c.record.observations.reference_summaries.value![0], correct); expect(c.run().outcome).toBe("target_numeric_matched");
+    Object.assign(c.record.observations.reference_summaries.value![0], { [metric]: "0" }); expect(c.run().reason).toBe("numeric_mismatch");
+  }
+});
+it("rejects omitted metric independently of malformed keys", () => {
+  const c = numericCase(); expect(c.run().outcome).toBe("target_numeric_matched");
+  delete (c.record.observations.reference_summaries.value![0] as Record<string, unknown>).avg_rating;
+  expect(c.run().reason).toBe("schema");
+});
+it("rejects unknown row field and swapped origin-level tuple with paired controls", () => {
+  const c = numericCase(); expect(c.run().outcome).toBe("target_numeric_matched");
+  Object.assign(c.record.observations.reference_summaries.value![0], { private_unknown: "private-row-sentinel" }); expect(c.run().reason).toBe("schema");
+  delete (c.record.observations.reference_summaries.value![0] as Record<string, unknown>).private_unknown;
+  Object.assign(c.record.observations.reference_summaries.value![0], { bean_origin: "synthetic-level", roast_level: "synthetic-origin" }); expect(c.run().reason).toBe("group_mismatch");
+});
+function recursiveQueries(value: unknown): string[] {
+  if (value === null || typeof value !== "object") return [];
+  return Object.entries(value).flatMap(([k, v]) => k === "query" ? [v as string] : recursiveQueries(v));
+}
+it("independently inventories all predecessor query properties with fresh controls", () => {
+  const c = numericCase();
+  const sourceBytes = { capture: c.f.inputs.capture, manifest: c.f.inputs.manifest, graph: c.f.inputs.graph, reconciliation: c.f.inputs.reconciliation, baseline: c.f.inputs.baseline, preflight: c.f.inputs.preflight, continuity: c.f.inputs.continuity };
+  const counts: Record<string, number> = {}, queries: string[] = [];
+  for (const [name, bytes] of Object.entries(sourceBytes)) { const found = name === "manifest" ? [] : recursiveQueries(JSON.parse(new TextDecoder().decode(bytes))); counts[name] = found.length; queries.push(...found); }
+  const slots = c.f.inputs.observations.flatMap(s => [s.state, s.supplement]).filter(s => s !== null).flatMap(bytes => recursiveQueries(JSON.parse(new TextDecoder().decode(bytes))));
+  expect(counts).toEqual({ capture: 27, manifest: 0, graph: 0, reconciliation: 13, baseline: 0, preflight: 4, continuity: 1 });
+  expect(slots).toHaveLength(23); queries.push(...slots); expect(queries).toHaveLength(68); expect(new Set(queries).size).toBe(68);
+  for (const query of queries) { c.record.observations.reference_summaries.query = query; expect(c.run().reason).toBe("query_reuse"); }
+  c.record.observations.reference_summaries.query = ref(12000); expect(c.run().outcome).toBe("target_numeric_matched");
+});
+it("snapshots predecessor query sources and pins once before numeric accessors", () => {
+  const c = numericCase(); const duplicate = c.f.pre.observations.context.query; c.record.observations.reference_summaries.query = duplicate;
+  let swapped = false, preflightReads = 0, pinReads = 0;
+  const altered = JSON.parse(new TextDecoder().decode(c.f.inputs.preflight)); altered.observations.context.query = ref(12345);
+  const inputs = { ...c.f.inputs, get preflight() { preflightReads++; return swapped ? producer.baselineBytes(altered) : c.f.inputs.preflight; } };
+  const expected = { ...c.f.expectation, get readSession() { pinReads++; return swapped ? ref(12345) : c.f.expectation.readSession; } };
+  const bytes = producer.baselineBytes(c.record), binding = { numericDigest: hash(bytes), get query() { swapped = true; return duplicate; } };
+  expect(verifyTargetNumeric(inputs, expected, bytes, binding).reason).toBe("query_reuse"); expect(preflightReads).toBe(1); expect(pinReads).toBe(1);
+});
+it("emits only exact closed result shapes across every numeric reason", () => {
+  const results: { reason: string; result: ReturnType<typeof verifyTargetNumeric> }[] = [];
+  const save = (reason: string, result: ReturnType<typeof verifyTargetNumeric>) => results.push({ reason, result });
+  const prefix = sample("preflight");
+  save("numeric_pending", verifyTargetNumeric(prefix.inputs, prefix.expectation, null, null));
+  save("phase_conflict", numericCase(prefix).run());
+  const c = numericCase(), validBytes = producer.baselineBytes(c.record);
+  save("numeric_missing", verifyTargetNumeric(c.f.inputs, c.f.expectation, null, null));
+  save("independent_binding_mismatch", verifyTargetNumeric(c.f.inputs, c.f.expectation, validBytes, null));
+  save("numeric_matched", c.run());
+  save("not_canonical", c.run(new TextEncoder().encode(JSON.stringify(c.record))));
+  save("numeric_digest_mismatch", c.run(undefined, { numericDigest: ref(55555), query: ref(12000) }));
+  const scenarios: [string, (r: ReturnType<typeof numericCase>["record"]) => void][] = [
+    ["schema", r => Object.assign(r, { private_error: "private-error-sentinel" })],
+    ["binding_mismatch", r => { r.attempt = ref(55555); }],
+    ["query_reuse", r => { r.observations.reference_summaries.query = ref(901); }],
+    ["observation_incomplete", r => { r.observations.reference_summaries.status = "failed"; r.observations.reference_summaries.value = null; }],
+    ["observation_contradiction", r => { r.observations.reference_summaries.value = null; }],
+    ["group_mismatch", r => { Object.assign(r.observations.reference_summaries.value![0], { bean_origin: "private-value-sentinel" }); }],
+    ["counts_mismatch", r => { Object.assign(r.observations.reference_summaries.value![0], { review_count: 99 }); }],
+    ["numeric_mismatch", r => { Object.assign(r.observations.reference_summaries.value![0], { avg_rating: "4" }); }],
+  ];
+  for (const [reason, alter] of scenarios) { const s = numericCase(); alter(s.record); save(reason, s.run()); }
+  expect(results.map(r => r.reason).sort()).toEqual(["numeric_pending", "phase_conflict", "numeric_missing", "independent_binding_mismatch", "schema", "not_canonical", "numeric_digest_mismatch", "binding_mismatch", "query_reuse", "observation_incomplete", "observation_contradiction", "group_mismatch", "counts_mismatch", "numeric_mismatch", "numeric_matched"].sort());
+  const outstanding = ["original_and_current_source", "stable_history_through_put_and_commit", "target_and_role", "same_name_dr_approval", "actual_phase_timing", "uninterrupted_write_session_and_transaction", "commit_success_and_linkage", "read_only_verification", "disconnected_writers", "complete_listings", "artifact_row_path_mapping_and_checksum_acquisition", "additional_variant_scope", "thirty_day_observation_clock", "summary_arithmetic", "numeric_3_5", "live_qualification"];
+  for (const { reason, result } of results) {
+    expect(Object.keys(result).sort()).toEqual(["phase", "check", "reason", "outcome", "responsibility", "stageResidual", "keepWritersDisconnected", "outstanding"].sort());
+    expect(result.reason).toBe(reason); expect(result.keepWritersDisconnected).toBe(true);
+    expect(result.outstanding).toEqual(reason === "numeric_matched" ? outstanding.filter(x => x !== "numeric_3_5") : outstanding);
+    if (reason === "numeric_matched") { expect(result.responsibility).toBe("keep_writers_disconnected"); expect(result.stageResidual).toBe(verify(c.f).stageResidual); }
+    else if (reason !== "numeric_pending") { expect(result.responsibility).toBe("isolate_target"); expect(result.stageResidual).toBe(true); }
+    const encoded = JSON.stringify(result);
+    for (const sentinel of ["private-value-sentinel", "private-error-sentinel", "synthetic-origin", "synthetic-level", "synthetic-key-A", c.f.expectation.baselineDigest, c.f.expectation.continuityDigest, c.f.expectation.preflight.attempt, ref(12000), ref(55555)]) expect(encoded).not.toContain(sentinel);
+  }
+});
+it("preserves complete predecessor outstanding duties on snapshot failure", () => {
+  const c = numericCase(), throwing = { ...c.f.inputs, get baseline(): Uint8Array { throw Error("private-baseline-accessor"); } };
+  const actual = verifyTargetNumeric(throwing, c.f.expectation, null, null);
+  expect(actual).toEqual({ ...verify(c.f), phase: "preflight", check: "continuity", reason: "upstream_rejected", outcome: "evidence_rejected", responsibility: "isolate_target", stageResidual: true });
+  expect(JSON.stringify(actual)).not.toContain("private-baseline-accessor");
 });
