@@ -26,6 +26,43 @@ const fail = (reason: Reason): never => { throw new Boundary(reason); };
 /** Filesystem fault seam; callers cannot inject verifier results. */
 export type Reader = Pick<typeof fs, 'lstatSync' | 'openSync' | 'fstatSync' | 'readSync' | 'closeSync' | 'opendirSync' | 'realpathSync'>;
 const same = (a: fs.BigIntStats, b: fs.BigIntStats): boolean => ['dev', 'ino', 'mode', 'uid', 'gid', 'nlink', 'size', 'mtimeNs', 'ctimeNs'].every(k => a[k as keyof fs.BigIntStats] === b[k as keyof fs.BigIntStats]);
+/** Convert only acquisition failures to the fixed filesystem diagnostic. */
+function acquire<T>(operation: () => T): T {
+    try { return operation(); } catch { return fail('unreadable'); }
+}
+/** Close the filesystem seam over acquisition operations, including directory handles. */
+function protectedReader(io: Reader): Reader {
+    return {
+        lstatSync: ((...args: Parameters<typeof fs.lstatSync>) => acquire(() => io.lstatSync(...args))) as typeof fs.lstatSync,
+        openSync: (...args) => acquire(() => io.openSync(...args)),
+        fstatSync: ((...args: Parameters<typeof fs.fstatSync>) => acquire(() => io.fstatSync(...args))) as typeof fs.fstatSync,
+        readSync: ((...args: Parameters<typeof fs.readSync>) => acquire(() => io.readSync(...args))) as typeof fs.readSync,
+        closeSync: fd => acquire(() => io.closeSync(fd)),
+        realpathSync: Object.assign({} as typeof fs.realpathSync, { native: ((...args: Parameters<typeof fs.realpathSync.native>) => acquire(() => io.realpathSync.native(...args))) as typeof fs.realpathSync.native }),
+        opendirSync: (...args) => acquire(() => io.opendirSync(...args)),
+    };
+}
+/** Strictly decode independent pins without changing their validator domains. */
+function decodePins(bytes: Uint8Array): z.infer<typeof pinsSchema> {
+    try {
+        const pins = pinsSchema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)));
+        if (!Buffer.from(JSON.stringify(pins) + '\n').equals(bytes)) fail('invalid_pins');
+        return pins;
+    } catch { return fail('invalid_pins'); }
+}
+/** Assemble original evidence bytes into the verifier's ordered observation prefix. */
+function assemble(bytes: ReadonlyMap<string, Uint8Array>, last: number): TargetContinuityInputs {
+    const get = (name: string): Uint8Array => bytes.get(name)!;
+    return { capture: get('capture.json'), manifest: get('manifest.bin'), graph: get('graph.json'), reconciliation: get('reconciliation.json'), baseline: get('baseline.json'), preflight: get('preflight.json'), continuity: get('continuity.json'), observations: phases.slice(0, last + 1).map((p, i) => ({ state: i === 0 || i === 2 ? null : get(p + '.state.json'), supplement: i === 0 ? null : get(p + '.supplement.json') })) };
+}
+/** Single closed boundary projection used for all boundary failures. */
+function boundary(reason: Reason) {
+    return { check: 'boundary', phase: null, reason, outcome: 'evidence_rejected', responsibility: 'isolate_target', stageResidual: true, keepWritersDisconnected: true, outstanding: duties };
+}
+/** Render exactly the public eight-field diagnostic. */
+function render(verdict: ReturnType<typeof verifyTargetNumeric> | ReturnType<typeof boundary>): string {
+    return JSON.stringify({ check: verdict.check, phase: verdict.phase, reason: verdict.reason, outcome: verdict.outcome, responsibility: verdict.responsibility, stageResidual: verdict.stageResidual, keepWritersDisconnected: verdict.keepWritersDisconnected, outstanding: verdict.outstanding }) + '\n';
+}
 /** Run the fixed verifier after protected bounded acquisition, returning a redacted line. */
 export function run(args: readonly string[], io: Reader = fs): {
     code: number;
@@ -36,8 +73,9 @@ export function run(args: readonly string[], io: Reader = fs): {
         fd: number;
         stat: fs.BigIntStats;
     }[] = [];
-    let result: object, code = 1;
+    let result: ReturnType<typeof verifyTargetNumeric> | ReturnType<typeof boundary>, code = 1;
     try {
+        io = protectedReader(io);
         if (args.length !== 4 || args[0] !== '--pins' || args[2] !== '--evidence')
             fail('usage');
         const pinPath = args[1], evidence = args[3];
@@ -94,21 +132,13 @@ export function run(args: readonly string[], io: Reader = fs): {
             return bytes;
         };
         const pinBytes = read(admit(pinPath, PIN_LIMIT));
-        let pins: z.infer<typeof pinsSchema>;
-        try {
-            pins = pinsSchema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(pinBytes)));
-            if (!Buffer.from(JSON.stringify(pins) + '\n').equals(pinBytes))
-                fail('invalid_pins');
-        }
-        catch {
-            fail('invalid_pins');
-        }
+        const pins = decodePins(pinBytes);
         const inventory = (): string[] => {
             const dir = io.opendirSync(evidence);
             const names: string[] = [];
             try {
                 for (;;) {
-                    const entry = dir.readSync();
+                    const entry = acquire(() => dir.readSync());
                     if (!entry)
                         break;
                     names.push(entry.name);
@@ -117,7 +147,7 @@ export function run(args: readonly string[], io: Reader = fs): {
                 }
             }
             finally {
-                dir.closeSync();
+                acquire(() => dir.closeSync());
             }
             return names.sort();
         };
@@ -142,8 +172,7 @@ export function run(args: readonly string[], io: Reader = fs): {
         if (files.reduce((sum, f) => sum + f.h.stat.size, BigInt(0)) > BigInt(EVIDENCE_LIMIT))
             fail('input_limit');
         const bytes = new Map(files.map(f => [f.name, read(f.h)]));
-        const get = (name: string): Uint8Array => bytes.get(name)!;
-        const inputs: TargetContinuityInputs = { capture: get('capture.json'), manifest: get('manifest.bin'), graph: get('graph.json'), reconciliation: get('reconciliation.json'), baseline: get('baseline.json'), preflight: get('preflight.json'), continuity: get('continuity.json'), observations: phases.slice(0, last + 1).map((p, i) => ({ state: i === 0 || i === 2 ? null : get(p + '.state.json'), supplement: i === 0 ? null : get(p + '.supplement.json') })) };
+        const inputs = assemble(bytes, last);
         if (JSON.stringify(inventory()) !== JSON.stringify(names))
             fail('invalid_inventory');
         for (const h of held)
@@ -153,13 +182,11 @@ export function run(args: readonly string[], io: Reader = fs): {
             if (!same(d.stat, pathCheck(d.path)))
                 fail('unsafe_input');
         const verdict = verifyTargetNumeric(inputs, pins!.continuity, bytes.get('numeric.json') ?? null, pins!.numeric);
-        result = { check: verdict.check, phase: verdict.phase, reason: verdict.reason, outcome: verdict.outcome, responsibility: verdict.responsibility, stageResidual: verdict.stageResidual, keepWritersDisconnected: verdict.keepWritersDisconnected, outstanding: verdict.outstanding };
-        code = (result as {
-            outcome: string;
-        }).outcome === 'target_numeric_matched' ? 0 : 1;
+        result = verdict;
+        code = verdict.outcome === 'target_numeric_matched' ? 0 : 1;
     }
     catch (error) {
-        result = { check: 'boundary', phase: null, reason: error instanceof Boundary ? error.reason : 'unreadable', outcome: 'evidence_rejected', responsibility: 'isolate_target', stageResidual: true, keepWritersDisconnected: true, outstanding: duties };
+        result = boundary(error instanceof Boundary ? error.reason : 'internal_error');
     }
     finally {
         for (const h of held) {
@@ -167,7 +194,7 @@ export function run(args: readonly string[], io: Reader = fs): {
                 io.closeSync(h.fd);
             }
             catch {
-                result = { check: 'boundary', phase: null, reason: 'unreadable', outcome: 'evidence_rejected', responsibility: 'isolate_target', stageResidual: true, keepWritersDisconnected: true, outstanding: duties };
+                result = boundary('unreadable');
                 code = 1;
             }
         }
@@ -176,7 +203,7 @@ export function run(args: readonly string[], io: Reader = fs): {
         reason: string;
     }).reason === 'usage')
         code = 2;
-    return { code, line: JSON.stringify(result!) + '\n' };
+    return { code, line: render(result!) };
 }
 /** Emit one fixed line; output failure changes the exit status without diagnostics. */
 export function emit(args: readonly string[], output: Pick<NodeJS.WriteStream, 'on' | 'write'>, setCode: (code: number) => void): void {

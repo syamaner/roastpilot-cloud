@@ -12,7 +12,7 @@ The two leaf directories must be distinct, owned by the effective user and mode
 0700. The pin file must be outside the evidence directory. Every input must be
 an owner-only regular file (0400 or 0600), nonempty, with one link and a distinct
 device/inode identity. Special files are rejected before opening. The adapter
-uses read-only, nonblocking, no-follow opens and closes every acquired descriptor.
+uses read-only, nonblocking, no-follow file opens and closes every acquired descriptor.
 
 Protect the two sources independently. Permissions alone do not establish
 independent provenance. Exclude other readers, including through ACLs, and keep
@@ -54,7 +54,8 @@ cumulative phase additions:
 | pre_commit | pre_commit.state.json, pre_commit.supplement.json |
 | post_restore | post_restore.state.json, post_restore.supplement.json |
 
-numeric.json is optional at every prefix. Earlier numeric claims reach the real
+numeric.json and non-null numeric pins are required for a final match. Absence
+is passed to the real verifier at every prefix. Earlier numeric claims reach the real
 verifier conflict rule; an absent final record preserves numeric_missing. An
 unreadable record is never converted into absence. manifest.bin is opaque;
 protected evidence bytes are passed unchanged. No content supplies filesystem paths.
@@ -69,7 +70,8 @@ Stdout is one compact redacted JSON line; stderr is empty for the supported
 invocation. Exit 0 means only target_numeric_matched offline consistency. Every
 outstanding duty still applies, including summary_arithmetic and live_qualification.
 Earlier matching prefixes remain incomplete. Exit 1 covers other verifier results
-and acquisition/output failures; exit 2 means malformed arguments. A broken output
+and acquisition/output failures; exit 2 means a bad flag, argument count or order. Correct argument shape with
+an unsafe path exits 1. A broken output
 stream can prevent a complete line and always sets failure status. No fallback
 exception text is printed. A broken Node installation or shell failure before entry
 is outside this interface.
@@ -80,7 +82,8 @@ file admission and aggregate bounds, reads and final stability checks, then the
 fixed verifier. Within path checks, syntax precedes component symlinks and realpath
 identity; file kind/ownership/mode/link checks precede size and descriptor identity.
 Close failure overrides a prior result with unreadable. OS acquisition exceptions
-are unreadable. Boundary reasons are usage, invalid_pins, unsafe_input, input_limit,
+are unreadable. Unexpected non-acquisition execution exceptions are internal_error.
+Boundary reasons are usage, invalid_pins, unsafe_input, input_limit,
 unreadable, invalid_inventory or internal_error; boundary failures always require
 isolation and disconnected writers and retain all 16 predecessor duties.
 
