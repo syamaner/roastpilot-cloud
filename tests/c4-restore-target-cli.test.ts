@@ -587,18 +587,36 @@ describe('protected restore CLI', () => {
             d.cleanup();
         }
     });
-    it.each([['open', 1], ['post-read', 2], ['final', 3]] as const)('rejects a transient descriptor mismatch only at %s validation', (_stage, check) => {
+    it.each([['open', 1], ['post-read', 2], ['final', 3]] as const)('rejects a transient descriptor mismatch only at %s validation', (stage, check) => {
         const d = disk();
         try {
-            const inode = fs.statSync(join(d.evidence, 'baseline.json'), { bigint: true }).ino;
+            const target = join(d.evidence, 'baseline.json');
+            const inode = fs.statSync(target, { bigint: true }).ino;
+            let targetFd: number | undefined, readStarted = false, inventories = 0;
             let calls = 0, faults = 0;
-            const io: Reader = { ...fs, fstatSync: ((fd: number) => {
-                const st = fs.fstatSync(fd, { bigint: true });
-                if (st.ino === inode && ++calls === check) { faults++; return altered(st, { ino: st.ino + BigInt(1) }); }
-                return st;
-            }) as typeof fs.fstatSync };
+            const faultStages: string[] = [];
+            const io: Reader = { ...fs,
+                openSync: (...args) => { const fd = fs.openSync(...args); if (args[0] === target) targetFd = fd; return fd; },
+                readSync: ((...args: Parameters<typeof fs.readSync>) => { if (args[0] === targetFd) readStarted = true; return fs.readSync(...args); }) as typeof fs.readSync,
+                opendirSync: (...args) => { inventories++; return fs.opendirSync(...args); },
+                fstatSync: ((fd: number) => {
+                    const st = fs.fstatSync(fd, { bigint: true });
+                    if (fd === targetFd && st.ino === inode) {
+                        calls++;
+                        const observedStage = inventories === 2 ? 'final' : readStarted ? 'post-read' : 'open';
+                        if (observedStage === stage && faults === 0) {
+                            faults++; faultStages.push(observedStage);
+                            return altered(st, { ino: st.ino + BigInt(1) });
+                        }
+                    }
+                    return st;
+                }) as typeof fs.fstatSync,
+            };
             expect(run(d.args, io)).toEqual({ code: 1, line: JSON.stringify(boundaryResult('unsafe_input')) + '\n' });
             expect(calls).toBe(check); expect(faults).toBe(1);
+            expect(faultStages).toEqual([stage]);
+            expect(readStarted).toBe(stage !== 'open');
+            expect(inventories).toBe(stage === 'final' ? 2 : 1);
             expect(result(d.args)).toEqual(diskVerifier(d));
         } finally { d.cleanup(); }
     });
@@ -1180,14 +1198,27 @@ describe('entry identity and acquisition discriminators', () => {
     it.each(['dev', 'ino', 'mode', 'uid', 'gid', 'nlink', 'size', 'mtimeNs', 'ctimeNs'] as const)('independently compares stable %s metadata', field => {
         const d = disk();
         try {
-            const inode = fs.statSync(join(d.evidence, 'baseline.json'), { bigint: true }).ino;
-            let calls = 0, faults = 0;
-            const io: Reader = { ...fs, fstatSync: ((fd: number) => {
-                const st = fs.fstatSync(fd, { bigint: true });
-                if (st.ino === inode && ++calls === 2) { faults++; return altered(st, { [field]: st[field] + BigInt(1) }); }
-                return st;
-            }) as typeof fs.fstatSync };
+            const target = join(d.evidence, 'baseline.json');
+            const inode = fs.statSync(target, { bigint: true }).ino;
+            let targetFd: number | undefined, readStarted = false, inventories = 0;
+            let faults = 0;
+            const faultStages: string[] = [];
+            const io: Reader = { ...fs,
+                openSync: (...args) => { const fd = fs.openSync(...args); if (args[0] === target) targetFd = fd; return fd; },
+                readSync: ((...args: Parameters<typeof fs.readSync>) => { if (args[0] === targetFd) readStarted = true; return fs.readSync(...args); }) as typeof fs.readSync,
+                opendirSync: (...args) => { inventories++; return fs.opendirSync(...args); },
+                fstatSync: ((fd: number) => {
+                    const st = fs.fstatSync(fd, { bigint: true });
+                    if (fd === targetFd && st.ino === inode && readStarted && inventories === 1 && faults === 0) {
+                        faults++; faultStages.push('post-read');
+                        return altered(st, { [field]: st[field] + BigInt(1) });
+                    }
+                    return st;
+                }) as typeof fs.fstatSync,
+            };
             expect(result(d.args, io)).toEqual(boundaryResult('unsafe_input')); expect(faults).toBe(1);
+            expect(faultStages).toEqual(['post-read']);
+            expect(readStarted).toBe(true); expect(inventories).toBe(1);
             expect(result(d.args)).toEqual(diskVerifier(d));
         } finally { d.cleanup(); }
     });
