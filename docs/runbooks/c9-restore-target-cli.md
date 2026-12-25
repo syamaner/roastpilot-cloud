@@ -54,14 +54,18 @@ cumulative phase additions:
 | pre_commit | pre_commit.state.json, pre_commit.supplement.json |
 | post_restore | post_restore.state.json, post_restore.supplement.json |
 
-numeric.json and non-null numeric pins are required for a final match. Absence
-is passed to the real verifier at every prefix. Earlier numeric claims reach the real
-verifier conflict rule; an absent final record preserves numeric_missing. An
+The inventory independently admits numeric.json at **every** phase, in addition
+to that phase's cumulative files. It is not silently excluded before post_restore.
+numeric.json and non-null numeric pins are required for a final match, but missing
+final numeric.json is admitted as absence so the verifier can report numeric_missing.
+Absence is passed to the real verifier at every prefix. Earlier numeric claims
+(bytes, pins or both) reach the real verifier conflict rule; an absent final record preserves numeric_missing. An
 unreadable record is never converted into absence. manifest.bin is opaque;
 protected evidence bytes are passed unchanged. No content supplies filesystem paths.
 
 Admission limits are inclusive: 65,536 pin bytes and 67,108,864 total evidence
 bytes. Sizes are checked before allocation, reads are bounded and EOF is checked.
+An empty pin, common, observation or numeric file reports input_limit before decoding.
 Oversized inputs remain unqualified; never truncate, skip or raise limits
 automatically. These limits describe neither warehouse sizes nor memory budgets.
 Inventory, file identities, metadata and sizes are rechecked after acquisition.
@@ -81,11 +85,50 @@ strict pin decoding, evidence directory protection and bounded inventory, sorted
 file admission and aggregate bounds, reads and final stability checks, then the
 fixed verifier. Within path checks, syntax precedes component symlinks and realpath
 identity; file kind/ownership/mode/link checks precede size and descriptor identity.
-Close failure overrides a prior result with unreadable. OS acquisition exceptions
+The lexical pin/evidence overlap check runs after the pin-parent path check and
+before its mode/ownership check and pin-file admission. Distinct directory
+identities are checked after evidence-directory protection and before inventory.
+Duplicate file device/inode checks follow file size admission and precede open;
+aggregate evidence size follows admission of all sorted files and precedes their
+reads. An inventory mismatch therefore wins over a bad evidence-file mode, while
+a bad pin wins over evidence inventory. Close failure overrides a prior result with unreadable. OS acquisition exceptions
 are unreadable. Unexpected non-acquisition execution exceptions are internal_error.
 Boundary reasons are usage, invalid_pins, unsafe_input, input_limit,
 unreadable, invalid_inventory or internal_error; boundary failures always require
 isolation and disconnected writers and retain all 16 predecessor duties.
+
+Keep writers disconnected for **every** result, including exit 0. The returned
+responsibility describes the remaining operator duty under the existing procedure;
+it does not execute or authorise recovery:
+
+- stop_before_copy: stop before copying; the confirmed pre-copy context does not
+  permit continuation on this diagnostic.
+- rollback_rows: the verifier identified a comparison defect with a confirmed open
+  write transaction; handle row rollback through the existing approved procedure.
+- isolate_target: preserve isolation when identity, evidence or transaction exposure
+  is uncertain, contradictory or already committed.
+- keep_writers_disconnected: the offline checks matched, but independent
+  corroborations and qualification still prevent reconnection.
+
+stageResidual records possible stage effects remaining outside row rollback. A
+true value requires those effects to remain in the operator's recovery scope;
+false does not grant reconnection or erase any outstanding duty. The adapter
+preserves the verifier's value. Boundary failures retain it as true.
+
+The outstanding list retains these independently corroborated duties from the
+[qualification procedure](c9-qualification.md),
+[capture qualification](c9-capture-qualification.md),
+[transition qualification](c9-transition-qualification.md),
+[reconciliation](c9-restore-reconciliation.md),
+[baseline](c9-restore-baseline.md) and [numeric verification](c9-restore-numeric.md):
+original_and_current_source; stable_history_through_put_and_commit;
+target_and_role; same_name_dr_approval; actual_phase_timing;
+uninterrupted_write_session_and_transaction; commit_success_and_linkage;
+read_only_verification; disconnected_writers; complete_listings;
+artifact_row_path_mapping_and_checksum_acquisition; additional_variant_scope;
+thirty_day_observation_clock; summary_arithmetic; numeric_3_5; live_qualification.
+Only a final numeric match clears numeric_3_5. No other duty is discharged by this
+invocation; boundary failures retain all sixteen.
 
 This tool writes no files, changes no permissions, and performs no SQL, network,
 hardware or sync operations. It never authorises reconnection, restoration or live

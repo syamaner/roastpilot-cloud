@@ -323,7 +323,7 @@ import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
-import { emit, run, type Reader } from '../scripts/c4/restore-target-cli.mts';
+import { emit, main, run, type Reader } from '../scripts/c4/restore-target-cli.mts';
 function disk(last: ContinuityPhase = 'post_restore', tx: string | null = null, session = ref(9900)) {
     const f = sample(last, tx, undefined, session), n = numericCase(f), bytes = producer.baselineBytes(n.record);
     const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'restore-cli-')));
@@ -482,8 +482,7 @@ describe('protected restore CLI', () => {
             if (kind === 'alias')
                 d.args[1] = d.pinPath.replace('/pins.json', '/../protected/pins.json');
             expect(run(d.args).code).toBe(1);
-            if (kind === 'over')
-                expect(result(d.args).reason).toBe('input_limit');
+            expect(result(d.args)).toEqual(boundaryResult(kind === 'over' || kind === 'empty' ? 'input_limit' : kind === 'utf8' ? 'invalid_pins' : 'unsafe_input'));
         }
         finally {
             d.cleanup();
@@ -513,8 +512,8 @@ describe('protected restore CLI', () => {
                     const s = fs.fstatSync(...a);
                     return kind === 'descriptor' ? { ...s, ino: BigInt(0) } : s;
                 }) as typeof fs.fstatSync };
-            expect(run(d.args, io).code).toBe(1);
-            expect(run(d.args, io).line).not.toContain('SECRET');
+            const actual = run(d.args, io);
+            expect(actual).toEqual({ code: 1, line: JSON.stringify(boundaryResult(kind === 'descriptor' ? 'unsafe_input' : kind === 'inventory' ? 'invalid_inventory' : 'unreadable')) + '\n' });
         }
         finally {
             d.cleanup();
@@ -588,21 +587,20 @@ describe('protected restore CLI', () => {
             d.cleanup();
         }
     });
-    it('rejects changed path and descriptor at final recheck', () => {
+    it.each([['open', 1], ['post-read', 2], ['final', 3]] as const)('rejects a transient descriptor mismatch only at %s validation', (_stage, check) => {
         const d = disk();
         try {
-            let calls = 0;
-            const io: Reader = { ...fs, fstatSync: ((...a: Parameters<typeof fs.fstatSync>) => {
-                    const st = fs.fstatSync(...a);
-                    if (++calls === 32)
-                        return { ...st, ino: BigInt(0) };
-                    return st;
-                }) as typeof fs.fstatSync };
-            expect(run(d.args, io).code).toBe(1);
-        }
-        finally {
-            d.cleanup();
-        }
+            const inode = fs.statSync(join(d.evidence, 'baseline.json'), { bigint: true }).ino;
+            let calls = 0, faults = 0;
+            const io: Reader = { ...fs, fstatSync: ((fd: number) => {
+                const st = fs.fstatSync(fd, { bigint: true });
+                if (st.ino === inode && ++calls === check) { faults++; return altered(st, { ino: st.ino + BigInt(1) }); }
+                return st;
+            }) as typeof fs.fstatSync };
+            expect(run(d.args, io)).toEqual({ code: 1, line: JSON.stringify(boundaryResult('unsafe_input')) + '\n' });
+            expect(calls).toBe(check); expect(faults).toBe(1);
+            expect(result(d.args)).toEqual(diskVerifier(d));
+        } finally { d.cleanup(); }
     });
     it('does not admit crossed independent bindings', () => {
         const d = disk();
@@ -737,14 +735,17 @@ describe('protected restore CLI', () => {
             d.cleanup();
         }
     });
-    it('executes the real main entry with fixed stdout', async () => {
+    it('dispatches only the real entry flag with fixed stdout', () => {
         const original = process.argv, originalCode = process.exitCode;
         const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
         const on = vi.spyOn(process.stdout, 'on').mockReturnValue(process.stdout);
         try {
             process.argv = [process.execPath, resolve('scripts/c4/restore-target-cli.mts')];
-            vi.resetModules();
-            await import('../scripts/c4/restore-target-cli.mts');
+            main(false);
+            main(undefined);
+            expect(write).not.toHaveBeenCalled();
+            expect(process.exitCode).toBe(originalCode);
+            main(true);
             expect(write).toHaveBeenCalledWith(run([]).line);
             expect(process.exitCode).toBe(2);
         }
@@ -853,6 +854,11 @@ const boundaryResult = (reason: string) => ({
     responsibility: 'isolate_target', stageResidual: true, keepWritersDisconnected: true,
     outstanding: verifyTargetNumeric(sample().inputs, sample().expectation, null, null).outstanding,
 });
+function projectedLine(v: ReturnType<typeof verifyTargetNumeric>): string {
+    return JSON.stringify({ check: v.check, phase: v.phase, reason: v.reason, outcome: v.outcome,
+        responsibility: v.responsibility, stageResidual: v.stageResidual,
+        keepWritersDisconnected: v.keepWritersDisconnected, outstanding: v.outstanding }) + '\n';
+}
 function diskVerifier(d: ReturnType<typeof disk>) {
     const get = (name: string) => fs.readFileSync(join(d.evidence, name));
     const inputs: TargetContinuityInputs = {
@@ -1074,6 +1080,127 @@ describe('directed boundary regression proofs', () => {
             let stderr = ''; child.stderr.on('data', b => { stderr += String(b); });
             const status = await new Promise<number | null>((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });
             expect(status).toBe(1); expect(stderr).toBe('');
+        } finally { d.cleanup(); }
+    });
+});
+
+
+describe('entry identity and acquisition discriminators', () => {
+    it('runs canonical, native case and symlink entries including preserved main symlinks', () => {
+        const d = disk();
+        try {
+            const entry = resolve('scripts/c4/restore-target-cli.mts');
+            const linked = join(d.root, 'entry'); fs.mkdirSync(linked);
+            for (const name of fs.readdirSync(resolve('scripts/c4')).filter(n => n.endsWith('.mts')))
+                fs.symlinkSync(resolve('scripts/c4', name), join(linked, name));
+            fs.symlinkSync(resolve('node_modules'), join(d.root, 'node_modules'));
+            const invocations = [[entry], [join(linked, 'restore-target-cli.mts')], ['--preserve-symlinks-main', join(linked, 'restore-target-cli.mts')]];
+            const variant = entry.replace('restore-target-cli.mts', 'RESTORE-TARGET-CLI.mts');
+            if (fs.existsSync(variant)) invocations.push([variant]);
+            for (const invocation of invocations) {
+                for (const [args, code, line] of [[[], 2, JSON.stringify(boundaryResult('usage')) + '\n'], [d.args, 0, projectedLine(diskVerifier(d))]] as const) {
+                    const p = spawnSync(process.execPath, [...invocation, ...args], { encoding: 'utf8', timeout: 5000 });
+                    expect(p.error).toBeUndefined(); expect(p.status).toBe(code);
+                    expect(p.stdout).toBe(line); expect(p.stderr).toBe('');
+                }
+            }
+            const imported = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify('file://' + entry)})`], { encoding: 'utf8' });
+            expect(imported.status).toBe(0); expect(imported.stdout).toBe(''); expect(imported.stderr).toBe('');
+        } finally { d.cleanup(); }
+    });
+    it('rejects empty common observation numeric and pin inputs at the acquisition boundary', () => {
+        const d = disk();
+        try {
+            for (const path of [d.pinPath, ...fs.readdirSync(d.evidence).map(n => join(d.evidence, n))]) {
+                const original = fs.readFileSync(path); d.save(path, '');
+                expect(run(d.args)).toEqual({ code: 1, line: JSON.stringify(boundaryResult('input_limit')) + '\n' });
+                d.save(path, original);
+            }
+            expect(result(d.args)).toEqual(diskVerifier(d));
+        } finally { d.cleanup(); }
+    });
+    it.each(['symlink', 'hardlink', 'directory', 'mode'] as const)('rejects evidence %s before interpreting bytes', kind => {
+        const d = disk();
+        try {
+            const path = join(d.evidence, 'numeric.json'), outside = join(d.root, 'numeric');
+            if (kind === 'mode') fs.chmodSync(path, 0o644);
+            else if (kind === 'directory') { fs.unlinkSync(path); fs.mkdirSync(path); }
+            else if (kind === 'hardlink') fs.linkSync(path, outside);
+            else { fs.renameSync(path, outside); fs.symlinkSync(outside, path); }
+            expect(result(d.args)).toEqual(boundaryResult('unsafe_input'));
+        } finally { d.cleanup(); }
+    });
+    it.each(['pins', 'evidence'] as const)('rejects noncanonical %s paths and symlink components', kind => {
+        const d = disk();
+        try {
+            const index = kind === 'pins' ? 1 : 3, original = d.args[index];
+            const alias = join(d.root, 'alias'); fs.symlinkSync(d.root, alias);
+            const paths = [original.slice(1), original.replace(d.root, d.root + '/.'), original.replace(d.root, d.root + '/'), original + '/', original.replace(d.root, alias)];
+            if (kind === 'evidence') {
+                const evidenceAlias = join(d.root, 'evidence-alias'); fs.symlinkSync(d.evidence, evidenceAlias); paths.push(evidenceAlias);
+            }
+            for (const path of paths) {
+                d.args[index] = path;
+                expect(result(d.args)).toEqual(boundaryResult('unsafe_input'));
+            }
+            d.args[index] = original; expect(result(d.args)).toEqual(diskVerifier(d));
+        } finally { d.cleanup(); }
+    });
+    it('rejects a directory inode alias with otherwise valid directory metadata', () => {
+        const d = disk();
+        try {
+            const pinDir = fs.lstatSync(join(d.root, 'protected'), { bigint: true });
+            const io: Reader = { ...fs, lstatSync: ((p: fs.PathLike) => {
+                const st = fs.lstatSync(p, { bigint: true });
+                return String(p) === d.evidence ? altered(st, { dev: pinDir.dev, ino: pinDir.ino }) : st;
+            }) as typeof fs.lstatSync };
+            expect(result(d.args, io)).toEqual(boundaryResult('unsafe_input'));
+            expect(result(d.args)).toEqual(diskVerifier(d));
+        } finally { d.cleanup(); }
+    });
+    it.each(['grow', 'truncate'] as const)('detects real file %s during bounded reads', kind => {
+        const d = disk();
+        try {
+            const target = join(d.evidence, 'manifest.bin');
+            const inode = fs.statSync(target, { bigint: true }).ino;
+            let changed = false;
+            const io: Reader = { ...fs, readSync: ((...args: Parameters<typeof fs.readSync>) => {
+                if (!changed && fs.fstatSync(args[0], { bigint: true }).ino === inode) {
+                    changed = true;
+                    if (kind === 'grow') fs.appendFileSync(target, 'x');
+                    else fs.truncateSync(target, 0);
+                }
+                return fs.readSync(...args);
+            }) as typeof fs.readSync };
+            expect(result(d.args, io)).toEqual(boundaryResult(kind === 'grow' ? 'unsafe_input' : 'unreadable'));
+            expect(changed).toBe(true);
+            d.save(target, d.f.inputs.manifest); expect(result(d.args)).toEqual(diskVerifier(d));
+        } finally { d.cleanup(); }
+    });
+    it.each(['dev', 'ino', 'mode', 'uid', 'gid', 'nlink', 'size', 'mtimeNs', 'ctimeNs'] as const)('independently compares stable %s metadata', field => {
+        const d = disk();
+        try {
+            const inode = fs.statSync(join(d.evidence, 'baseline.json'), { bigint: true }).ino;
+            let calls = 0, faults = 0;
+            const io: Reader = { ...fs, fstatSync: ((fd: number) => {
+                const st = fs.fstatSync(fd, { bigint: true });
+                if (st.ino === inode && ++calls === 2) { faults++; return altered(st, { [field]: st[field] + BigInt(1) }); }
+                return st;
+            }) as typeof fs.fstatSync };
+            expect(result(d.args, io)).toEqual(boundaryResult('unsafe_input')); expect(faults).toBe(1);
+            expect(result(d.args)).toEqual(diskVerifier(d));
+        } finally { d.cleanup(); }
+    });
+    it.each(['reconciliation', 'baselineDigest', 'preflightDigest', 'continuityDigest', 'numericDigest', 'query'] as const)('preserves exact verifier diagnostic for crossed %s', field => {
+        const d = disk();
+        try {
+            if (field === 'reconciliation') d.pins.continuity = { ...d.pins.continuity, reconciliation: { ...d.pins.continuity.reconciliation, reconciliation: ref(1) } };
+            else if (field === 'numericDigest' || field === 'query') d.pins.numeric = { ...d.pins.numeric!, [field]: ref(1) };
+            else d.pins.continuity = { ...d.pins.continuity, [field]: ref(1) };
+            d.save(d.pinPath, JSON.stringify(d.pins) + '\n');
+            const expected = diskVerifier(d);
+            expect(expected.outcome).not.toBe('target_numeric_matched');
+            expect(run(d.args)).toEqual({ code: 1, line: projectedLine(expected) });
         } finally { d.cleanup(); }
     });
 });

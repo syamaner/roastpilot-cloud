@@ -1,7 +1,6 @@
 /** Protected POSIX offline adapter. A match never grants live authority. */
 import * as fs from 'node:fs';
 import { dirname, join, isAbsolute, normalize } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { commit, database, ref, text } from './restore-graph.mts';
 import { verifyTargetNumeric } from './restore-target-numeric.mts';
@@ -63,125 +62,127 @@ function boundary(reason: Reason) {
 function render(verdict: ReturnType<typeof verifyTargetNumeric> | ReturnType<typeof boundary>): string {
     return JSON.stringify({ check: verdict.check, phase: verdict.phase, reason: verdict.reason, outcome: verdict.outcome, responsibility: verdict.responsibility, stageResidual: verdict.stageResidual, keepWritersDisconnected: verdict.keepWritersDisconnected, outstanding: verdict.outstanding }) + '\n';
 }
-/** Run the fixed verifier after protected bounded acquisition, returning a redacted line. */
+type HeldFile = { path: string; fd: number; stat: fs.BigIntStats };
+/** Acquire stable original bytes and independent pins in the fixed admission order. */
+function acquireInputs(args: readonly string[], io: Reader, held: HeldFile[]) {
+    if (args.length !== 4 || args[0] !== '--pins' || args[2] !== '--evidence')
+        fail('usage');
+    const pinPath = args[1], evidence = args[3];
+    const uid = process.geteuid?.();
+    if (uid === undefined || !fs.constants.O_NOFOLLOW || !fs.constants.O_NONBLOCK)
+        fail('unsafe_input');
+    const pathCheck = (path: string): fs.BigIntStats => {
+        if (!isAbsolute(path) || normalize(path) !== path || path.split('/').some(p => p === '.' || p === '..') || path.includes('//') || path.endsWith('/'))
+            fail('unsafe_input');
+        let current = '';
+        for (const part of path.slice(1).split('/')) {
+            current += '/' + part;
+            if (io.lstatSync(current, { bigint: true }).isSymbolicLink())
+                fail('unsafe_input');
+        }
+        if (io.realpathSync.native(path) !== path)
+            fail('unsafe_input');
+        return io.lstatSync(path, { bigint: true });
+    };
+    const directories = [{ path: dirname(pinPath), stat: pathCheck(dirname(pinPath)) }];
+    if (dirname(pinPath) === evidence || pinPath.startsWith(evidence + '/'))
+        fail('unsafe_input');
+    for (const d of directories)
+        if (!d.stat.isDirectory() || d.stat.uid !== BigInt(uid!) || (d.stat.mode & BigInt(0o7777)) !== BigInt(0o700))
+            fail('unsafe_input');
+    const admit = (path: string, limit: number) => {
+        const stat = pathCheck(path);
+        if (!stat.isFile() || stat.uid !== BigInt(uid!) || ![BigInt(0o400), BigInt(0o600)].includes(stat.mode & BigInt(0o7777)) || stat.nlink !== BigInt(1))
+            fail('unsafe_input');
+        if (stat.size <= BigInt(0) || stat.size > BigInt(limit))
+            fail('input_limit');
+        if (held.some(h => h.stat.dev === stat.dev && h.stat.ino === stat.ino))
+            fail('unsafe_input');
+        const fd = io.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+        const item = { path, fd, stat };
+        held.push(item);
+        if (!same(stat, io.fstatSync(fd, { bigint: true })))
+            fail('unsafe_input');
+        return item;
+    };
+    const read = (h: typeof held[number]): Uint8Array => {
+        const bytes = Buffer.alloc(Number(h.stat.size));
+        let offset = 0;
+        while (offset < bytes.length) {
+            const n = io.readSync(h.fd, bytes, offset, Math.min(65536, bytes.length - offset), null);
+            if (n <= 0 || n > bytes.length - offset)
+                fail('unreadable');
+            offset += n;
+        }
+        if (io.readSync(h.fd, Buffer.alloc(1), 0, 1, null) !== 0)
+            fail('unsafe_input');
+        if (!same(h.stat, io.fstatSync(h.fd, { bigint: true })) || !same(h.stat, pathCheck(h.path)))
+            fail('unsafe_input');
+        return bytes;
+    };
+    const pinBytes = read(admit(pinPath, PIN_LIMIT));
+    const pins = decodePins(pinBytes);
+    const inventory = (): string[] => {
+        const dir = io.opendirSync(evidence);
+        const names: string[] = [];
+        try {
+            for (;;) {
+                const entry = acquire(() => dir.readSync());
+                if (!entry)
+                    break;
+                names.push(entry.name);
+                if (names.length > INVENTORY_LIMIT)
+                    fail('invalid_inventory');
+            }
+        }
+        finally {
+            acquire(() => dir.closeSync());
+        }
+        return names.sort();
+    };
+    directories.push({ path: evidence, stat: pathCheck(evidence) });
+    const dirStat = directories[1].stat;
+    if (!dirStat.isDirectory() || dirStat.uid !== BigInt(uid!) || (dirStat.mode & BigInt(0o7777)) !== BigInt(0o700) || (directories[0].stat.dev === dirStat.dev && directories[0].stat.ino === dirStat.ino))
+        fail('unsafe_input');
+    const names = inventory();
+    const common = ['capture', 'manifest', 'graph', 'reconciliation', 'baseline', 'preflight', 'continuity'] as const;
+    const required = common.map(n => n === 'manifest' ? 'manifest.bin' : n + '.json');
+    const last = phases.indexOf(pins!.continuity.lastPhase);
+    for (let i = 1; i <= last; i++) {
+        if (i !== 2)
+            required.push(phases[i] + '.state.json');
+        required.push(phases[i] + '.supplement.json');
+    }
+    if (names.includes('numeric.json'))
+        required.push('numeric.json');
+    if (JSON.stringify(names) !== JSON.stringify(required.sort()))
+        fail('invalid_inventory');
+    const files = names.map(name => ({ name, h: admit(join(evidence, name), EVIDENCE_LIMIT) }));
+    if (files.reduce((sum, f) => sum + f.h.stat.size, BigInt(0)) > BigInt(EVIDENCE_LIMIT))
+        fail('input_limit');
+    const bytes = new Map(files.map(f => [f.name, read(f.h)]));
+    const inputs = assemble(bytes, last);
+    if (JSON.stringify(inventory()) !== JSON.stringify(names))
+        fail('invalid_inventory');
+    for (const h of held)
+        if (!same(h.stat, io.fstatSync(h.fd, { bigint: true })) || !same(h.stat, pathCheck(h.path)))
+            fail('unsafe_input');
+    for (const d of directories)
+        if (!same(d.stat, pathCheck(d.path)))
+            fail('unsafe_input');
+    return { inputs, pins, numeric: bytes.get('numeric.json') ?? null };
+}
+/** Run the real verifier once after acquisition, closing descriptors on every exit. */
 export function run(args: readonly string[], io: Reader = fs): {
     code: number;
     line: string;
 } {
-    const held: {
-        path: string;
-        fd: number;
-        stat: fs.BigIntStats;
-    }[] = [];
+    const held: HeldFile[] = [];
     let result: ReturnType<typeof verifyTargetNumeric> | ReturnType<typeof boundary>, code = 1;
     try {
         io = protectedReader(io);
-        if (args.length !== 4 || args[0] !== '--pins' || args[2] !== '--evidence')
-            fail('usage');
-        const pinPath = args[1], evidence = args[3];
-        const uid = process.geteuid?.();
-        if (uid === undefined || !fs.constants.O_NOFOLLOW || !fs.constants.O_NONBLOCK)
-            fail('unsafe_input');
-        const pathCheck = (path: string): fs.BigIntStats => {
-            if (!isAbsolute(path) || normalize(path) !== path || path.split('/').some(p => p === '.' || p === '..') || path.includes('//') || path.endsWith('/'))
-                fail('unsafe_input');
-            let current = '';
-            for (const part of path.slice(1).split('/')) {
-                current += '/' + part;
-                if (io.lstatSync(current, { bigint: true }).isSymbolicLink())
-                    fail('unsafe_input');
-            }
-            if (io.realpathSync.native(path) !== path)
-                fail('unsafe_input');
-            return io.lstatSync(path, { bigint: true });
-        };
-        const directories = [{ path: dirname(pinPath), stat: pathCheck(dirname(pinPath)) }];
-        if (dirname(pinPath) === evidence || pinPath.startsWith(evidence + '/'))
-            fail('unsafe_input');
-        for (const d of directories)
-            if (!d.stat.isDirectory() || d.stat.uid !== BigInt(uid!) || (d.stat.mode & BigInt(0o7777)) !== BigInt(0o700))
-                fail('unsafe_input');
-        const admit = (path: string, limit: number) => {
-            const stat = pathCheck(path);
-            if (!stat.isFile() || stat.uid !== BigInt(uid!) || ![BigInt(0o400), BigInt(0o600)].includes(stat.mode & BigInt(0o7777)) || stat.nlink !== BigInt(1))
-                fail('unsafe_input');
-            if (stat.size <= BigInt(0) || stat.size > BigInt(limit))
-                fail('input_limit');
-            if (held.some(h => h.stat.dev === stat.dev && h.stat.ino === stat.ino))
-                fail('unsafe_input');
-            const fd = io.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-            const item = { path, fd, stat };
-            held.push(item);
-            if (!same(stat, io.fstatSync(fd, { bigint: true })))
-                fail('unsafe_input');
-            return item;
-        };
-        const read = (h: typeof held[number]): Uint8Array => {
-            const bytes = Buffer.alloc(Number(h.stat.size));
-            let offset = 0;
-            while (offset < bytes.length) {
-                const n = io.readSync(h.fd, bytes, offset, Math.min(65536, bytes.length - offset), null);
-                if (n <= 0 || n > bytes.length - offset)
-                    fail('unreadable');
-                offset += n;
-            }
-            if (io.readSync(h.fd, Buffer.alloc(1), 0, 1, null) !== 0)
-                fail('unsafe_input');
-            if (!same(h.stat, io.fstatSync(h.fd, { bigint: true })) || !same(h.stat, pathCheck(h.path)))
-                fail('unsafe_input');
-            return bytes;
-        };
-        const pinBytes = read(admit(pinPath, PIN_LIMIT));
-        const pins = decodePins(pinBytes);
-        const inventory = (): string[] => {
-            const dir = io.opendirSync(evidence);
-            const names: string[] = [];
-            try {
-                for (;;) {
-                    const entry = acquire(() => dir.readSync());
-                    if (!entry)
-                        break;
-                    names.push(entry.name);
-                    if (names.length > INVENTORY_LIMIT)
-                        fail('invalid_inventory');
-                }
-            }
-            finally {
-                acquire(() => dir.closeSync());
-            }
-            return names.sort();
-        };
-        directories.push({ path: evidence, stat: pathCheck(evidence) });
-        const dirStat = directories[1].stat;
-        if (!dirStat.isDirectory() || dirStat.uid !== BigInt(uid!) || (dirStat.mode & BigInt(0o7777)) !== BigInt(0o700) || (directories[0].stat.dev === dirStat.dev && directories[0].stat.ino === dirStat.ino))
-            fail('unsafe_input');
-        const names = inventory();
-        const common = ['capture', 'manifest', 'graph', 'reconciliation', 'baseline', 'preflight', 'continuity'] as const;
-        const required = common.map(n => n === 'manifest' ? 'manifest.bin' : n + '.json');
-        const last = phases.indexOf(pins!.continuity.lastPhase);
-        for (let i = 1; i <= last; i++) {
-            if (i !== 2)
-                required.push(phases[i] + '.state.json');
-            required.push(phases[i] + '.supplement.json');
-        }
-        if (names.includes('numeric.json'))
-            required.push('numeric.json');
-        if (JSON.stringify(names) !== JSON.stringify(required.sort()))
-            fail('invalid_inventory');
-        const files = names.map(name => ({ name, h: admit(join(evidence, name), EVIDENCE_LIMIT) }));
-        if (files.reduce((sum, f) => sum + f.h.stat.size, BigInt(0)) > BigInt(EVIDENCE_LIMIT))
-            fail('input_limit');
-        const bytes = new Map(files.map(f => [f.name, read(f.h)]));
-        const inputs = assemble(bytes, last);
-        if (JSON.stringify(inventory()) !== JSON.stringify(names))
-            fail('invalid_inventory');
-        for (const h of held)
-            if (!same(h.stat, io.fstatSync(h.fd, { bigint: true })) || !same(h.stat, pathCheck(h.path)))
-                fail('unsafe_input');
-        for (const d of directories)
-            if (!same(d.stat, pathCheck(d.path)))
-                fail('unsafe_input');
-        const verdict = verifyTargetNumeric(inputs, pins!.continuity, bytes.get('numeric.json') ?? null, pins!.numeric);
+        const { inputs, pins, numeric } = acquireInputs(args, io, held);
+        const verdict = verifyTargetNumeric(inputs, pins.continuity, numeric, pins.numeric);
         result = verdict;
         code = verdict.outcome === 'target_numeric_matched' ? 0 : 1;
     }
@@ -217,7 +218,11 @@ export function emit(args: readonly string[], output: Pick<NodeJS.WriteStream, '
         setCode(1);
     }
 }
-// Node resolves the main module to its real path, including a symlink invocation.
-if (process.argv[1] && fs.realpathSync.native(process.argv[1]) === fileURLToPath(import.meta.url)) {
-    emit(process.argv.slice(2), process.stdout, code => { process.exitCode = code; });
+/** Dispatch only Node's actual entry module; imports have no output or exit effects. */
+export function main(isMain: boolean | undefined): void {
+    if (isMain) {
+        emit(process.argv.slice(2), process.stdout, code => { process.exitCode = code; });
+    }
 }
+// The installed Node type declarations predate Node 22.22.2's main property.
+main((import.meta as ImportMeta & { readonly main?: boolean }).main);
