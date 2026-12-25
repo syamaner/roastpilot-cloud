@@ -539,11 +539,17 @@ describe('protected restore CLI', () => {
     it('reads short chunks without changing bytes or modes', () => {
         const d = disk();
         try {
-            const before = fs.readFileSync(d.pinPath), mode = fs.statSync(d.pinPath).mode;
+            const snapshot = () => {
+                const fd = fs.openSync(d.pinPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+                try { return { bytes: fs.readFileSync(fd), mode: fs.fstatSync(fd).mode }; }
+                finally { fs.closeSync(fd); }
+            };
+            const before = snapshot();
             const io: Reader = { ...fs, readSync: ((fd: number, b: NodeJS.ArrayBufferView, o: number, n: number, p: number | null) => fs.readSync(fd, b, o, Math.min(7, n), p)) as typeof fs.readSync };
             expect(run(d.args, io).code).toBe(0);
-            expect(fs.readFileSync(d.pinPath)).toEqual(before);
-            expect(fs.statSync(d.pinPath).mode).toBe(mode);
+            const after = snapshot();
+            expect(after.bytes).toEqual(before.bytes);
+            expect(after.mode).toBe(before.mode);
         }
         finally {
             d.cleanup();
