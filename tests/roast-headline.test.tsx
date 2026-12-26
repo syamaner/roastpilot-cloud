@@ -25,11 +25,11 @@ function roastFixture(overrides: Partial<Roast> = {}): Roast {
     },
     curve: [],
     stats: {
-      totalRoastSeconds: 637.106,
-      firstCrackSeconds: 541.519,
-      developmentTimePercent: 15.003,
-      firstCrackTempC: 201.5,
-      dropTempC: 205.25,
+      totalRoastSeconds: { status: "available", value: 637.106 },
+      firstCrackSeconds: { status: "available", value: 541.519 },
+      developmentTimePercent: { status: "available", value: 15.003 },
+      firstCrackTempC: { status: "available", value: 201.5 },
+      dropTempC: { status: "available", value: 205.25 },
     },
     ...overrides,
   };
@@ -71,7 +71,7 @@ describe("RoastHeadline", () => {
 
   it("T-zero-temp: preserves a real zero-degree first-crack temperature", () => {
     const roast = roastFixture({
-      stats: { ...roastFixture().stats, firstCrackTempC: 0 },
+      stats: { ...roastFixture().stats, firstCrackTempC: { status: "available", value: 0 } },
     });
 
     const markup = renderHeadline(roast);

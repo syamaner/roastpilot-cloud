@@ -51,7 +51,7 @@ const REVIEW_COLUMNS = [
 ];
 const RATING_COLUMNS = ["REVIEW_COUNT", "AVERAGE_SCORE"];
 
-type FixtureSummary = RoastSummary & Record<string, unknown>;
+type FixtureSummary = { [K in keyof RoastSummary]: NonNullable<RoastSummary[K]> } & Record<string, unknown>;
 const executeMock = vi.mocked(executeStatement);
 
 function loadSummary(session: 1 | 2): FixtureSummary {
@@ -281,11 +281,11 @@ describe("typed roast reads", () => {
     expect(roast?.bean_weight_g).toBe(250);
     expect(roast?.summary.started_at_utc).toBe(loadSummary(1).started_at_utc);
     expect(roast?.stats).toMatchObject({
-      totalRoastSeconds: 637.106,
-      developmentTimePercent: 15.003,
-      dropTempC: 201.5,
+      totalRoastSeconds: { status: "available", value: 637.106 },
+      developmentTimePercent: { status: "available", value: 15.003 },
+      dropTempC: { status: "available", value: 201.5 },
     });
-    expect(roast?.stats.firstCrackSeconds).toBeCloseTo(541.519, 3);
+    expect(roast?.stats.firstCrackSeconds).toEqual({ status: "available", value: expect.closeTo(541.519, 3) });
   });
 
   it("2. derives FC temperature on the session-start clock, ignoring charge-clock decoys", async () => {
@@ -300,7 +300,7 @@ describe("typed roast reads", () => {
 
     const roast = await getRoastBySlug("ethiopia-natural");
 
-    expect(roast?.stats.firstCrackTempC).toBe(202.25);
+    expect(roast?.stats.firstCrackTempC).toEqual({ status: "available", value: 202.25 });
   });
 
   it("3. breaks equal-distance curve ties toward the earlier sample", () => {
@@ -396,8 +396,8 @@ describe("typed roast reads", () => {
 
     const roast = await getRoastBySlug("ethiopia-natural");
 
-    expect(roast?.stats.totalRoastSeconds).toBe(639.346);
-    expect(roast?.stats.developmentTimePercent).toBe(16.231);
+    expect(roast?.stats.totalRoastSeconds).toEqual({ status: "available", value: 639.346 });
+    expect(roast?.stats.developmentTimePercent).toEqual({ status: "available", value: 16.231 });
   });
 
   it("7. keeps headline and curve lookup timing origins distinct", async () => {
@@ -415,8 +415,8 @@ describe("typed roast reads", () => {
     const roast = await getRoastBySlug("ethiopia-natural");
 
     expect(curveElapsed).toBeCloseTo(1180.402, 3);
-    expect(roast?.stats.firstCrackSeconds).toBeCloseTo(541.519, 3);
-    expect(roast?.stats.firstCrackTempC).toBe(201);
+    expect(roast?.stats.firstCrackSeconds).toEqual({ status: "available", value: expect.closeTo(541.519, 3) });
+    expect(roast?.stats.firstCrackTempC).toEqual({ status: "available", value: 201 });
   });
 
   it("8. treats a null curve and null FC temperature as first-class values", async () => {
@@ -426,7 +426,7 @@ describe("typed roast reads", () => {
 
     await expect(getRoastBySlug("ethiopia-natural")).resolves.toMatchObject({
       curve: null,
-      stats: { firstCrackTempC: null, dropTempC: null },
+      stats: { firstCrackTempC: { status: "available", value: null }, dropTempC: { status: "available", value: null } },
     });
   });
 
@@ -763,11 +763,11 @@ describe("C9-C1 curated projection v1", () => {
     ]);
     expect(roast?.operator_rating).toBe(4);
     expect(roast?.stats).toEqual({
-      totalRoastSeconds: 637.106,
-      firstCrackSeconds: 541.519,
-      developmentTimePercent: 15.003,
-      firstCrackTempC: 201.5,
-      dropTempC: 201.5,
+      totalRoastSeconds: { status: "available", value: 637.106 },
+      firstCrackSeconds: { status: "available", value: 541.519 },
+      developmentTimePercent: { status: "available", value: 15.003 },
+      firstCrackTempC: { status: "available", value: 201.5 },
+      dropTempC: { status: "available", value: 201.5 },
     });
   });
 

@@ -17,7 +17,7 @@
 -- before the first create.
 use schema app;
 
--- D220 curated summary v1 exposes only the closed timing/statistics shape.
+-- D220 curated summary v1/v2 exposes only the closed timing/statistics shape.
 -- The owner's integer operator rating is appended after the curve.
 -- Consent is independent of public visibility: S8/R4 supersede D-446-A.
 -- The ordered curve keeps its six Celsius keys, including null sensors.
@@ -32,6 +32,8 @@ select
   r.roast_level,
   r.roasted_at_utc,
   r.created_at,
+  case
+  when r.summary:curated_version is null then
   object_construct_keep_null(
     'curated_version', 1,
     'started_at_utc', case when typeof(r.summary:started_at_utc) = 'VARCHAR' and regexp_like(r.summary:started_at_utc::string, '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$') then r.summary:started_at_utc::string else null end,
@@ -40,7 +42,40 @@ select
     'beans_dropped_at_utc', case when typeof(r.summary:beans_dropped_at_utc) = 'VARCHAR' and regexp_like(r.summary:beans_dropped_at_utc::string, '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$') then r.summary:beans_dropped_at_utc::string else null end,
     'total_roast_seconds', case when typeof(r.summary:total_roast_seconds) in ('INTEGER', 'DECIMAL', 'DOUBLE') then r.summary:total_roast_seconds else null end,
     'development_time_percent', case when typeof(r.summary:development_time_percent) in ('INTEGER', 'DECIMAL', 'DOUBLE') then r.summary:development_time_percent else null end
-  ) as summary,
+  )
+  when typeof(r.summary:curated_version) = 'INTEGER' and r.summary:curated_version = 2::variant
+   and typeof(r.summary:unavailable) = 'ARRAY'
+   and array_size(r.summary:unavailable) =
+       iff(array_contains('first_crack_at_utc'::variant, r.summary:unavailable), 1, 0) +
+       iff(array_contains('beans_added_at_utc'::variant, r.summary:unavailable), 1, 0) +
+       iff(array_contains('beans_dropped_at_utc'::variant, r.summary:unavailable), 1, 0) +
+       iff(array_contains('total_roast_seconds'::variant, r.summary:unavailable), 1, 0) +
+       iff(array_contains('development_time_percent'::variant, r.summary:unavailable), 1, 0)
+   and r.summary:unavailable = to_variant(array_construct_compact(
+       iff(array_contains('first_crack_at_utc'::variant, r.summary:unavailable), 'first_crack_at_utc', null),
+       iff(array_contains('beans_added_at_utc'::variant, r.summary:unavailable), 'beans_added_at_utc', null),
+       iff(array_contains('beans_dropped_at_utc'::variant, r.summary:unavailable), 'beans_dropped_at_utc', null),
+       iff(array_contains('total_roast_seconds'::variant, r.summary:unavailable), 'total_roast_seconds', null),
+       iff(array_contains('development_time_percent'::variant, r.summary:unavailable), 'development_time_percent', null)
+     ))
+  then
+  object_construct_keep_null(
+    'curated_version', 2,
+    'started_at_utc', case when typeof(r.summary:started_at_utc) = 'VARCHAR' and regexp_like(r.summary:started_at_utc::string, '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$') then r.summary:started_at_utc::string else null end,
+    'first_crack_at_utc', case when not array_contains('first_crack_at_utc'::variant, r.summary:unavailable) and typeof(r.summary:first_crack_at_utc) = 'VARCHAR' and regexp_like(r.summary:first_crack_at_utc::string, '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$') then r.summary:first_crack_at_utc::string else null end,
+    'beans_added_at_utc', case when not array_contains('beans_added_at_utc'::variant, r.summary:unavailable) and typeof(r.summary:beans_added_at_utc) = 'VARCHAR' and regexp_like(r.summary:beans_added_at_utc::string, '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$') then r.summary:beans_added_at_utc::string else null end,
+    'beans_dropped_at_utc', case when not array_contains('beans_dropped_at_utc'::variant, r.summary:unavailable) and typeof(r.summary:beans_dropped_at_utc) = 'VARCHAR' and regexp_like(r.summary:beans_dropped_at_utc::string, '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$') then r.summary:beans_dropped_at_utc::string else null end,
+    'total_roast_seconds', case when not array_contains('total_roast_seconds'::variant, r.summary:unavailable) and typeof(r.summary:total_roast_seconds) in ('INTEGER', 'DECIMAL', 'DOUBLE') then r.summary:total_roast_seconds else null end,
+    'development_time_percent', case when not array_contains('development_time_percent'::variant, r.summary:unavailable) and typeof(r.summary:development_time_percent) in ('INTEGER', 'DECIMAL', 'DOUBLE') then r.summary:development_time_percent else null end,
+    'unavailable', array_construct_compact(
+      iff(array_contains('first_crack_at_utc'::variant, r.summary:unavailable) and r.summary:first_crack_at_utc is null, 'first_crack_at_utc', null),
+      iff(array_contains('beans_added_at_utc'::variant, r.summary:unavailable) and r.summary:beans_added_at_utc is null, 'beans_added_at_utc', null),
+      iff(array_contains('beans_dropped_at_utc'::variant, r.summary:unavailable) and r.summary:beans_dropped_at_utc is null, 'beans_dropped_at_utc', null),
+      iff(array_contains('total_roast_seconds'::variant, r.summary:unavailable) and r.summary:total_roast_seconds is null, 'total_roast_seconds', null),
+      iff(array_contains('development_time_percent'::variant, r.summary:unavailable) and r.summary:development_time_percent is null, 'development_time_percent', null)
+    )
+  )
+  else null end as summary,
   (
     select array_agg(
       object_construct_keep_null(

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { getReviewsByRoast, getRoastBySlug, type Roast } from "@/lib/roast";
+import { getReviewsByRoast, getRoastBySlug, getRoastRatingBySlug, RoastSchemaError, type Roast } from "@/lib/roast";
 import { SqlApiError } from "../lib/sqlapi";
 import { notFound } from "next/navigation";
 import NotFound from "../app/r/[slug]/not-found";
@@ -16,7 +16,8 @@ const botIdCheck = vi.hoisted(() => vi.fn());
 
 vi.mock("botid/server", () => ({ checkBotId: botIdCheck }));
 
-vi.mock("@/lib/roast", () => ({
+vi.mock("@/lib/roast", async () => ({
+  ...(await vi.importActual<typeof import("../lib/roast")>("../lib/roast")),
   getRoastBySlug: vi.fn(),
   getReviewsByRoast: vi.fn(),
   getRoastRatingBySlug: vi.fn(),
@@ -72,11 +73,11 @@ function roastFixture(overrides: Partial<Roast> = {}): Roast {
     },
     curve: null,
     stats: {
-      totalRoastSeconds: 637.106,
-      firstCrackSeconds: 541.519,
-      developmentTimePercent: 15.003,
-      firstCrackTempC: null,
-      dropTempC: null,
+      totalRoastSeconds: { status: "available", value: 637.106 },
+      firstCrackSeconds: { status: "available", value: 541.519 },
+      developmentTimePercent: { status: "available", value: 15.003 },
+      firstCrackTempC: { status: "available", value: null },
+      dropTempC: { status: "available", value: null },
     },
     ...overrides,
   };
@@ -144,6 +145,35 @@ describe("public roast page control flow", () => {
     expect(markup).toContain('aria-label="Roast curve"');
     expect(markup).not.toContain("0.0 °C");
     expect(markup).not.toMatch(/°\s*F|null|NaN/);
+  });
+
+  it("P-1 v2 unavailable FC and development preserves low-score page usability", async () => {
+    const roast = roastFixture({ operator_rating: 1 });
+    roast.summary.first_crack_at_utc = null;
+    roast.summary.development_time_percent = null;
+    roast.stats.firstCrackSeconds = { status: "unavailable" };
+    roast.stats.firstCrackTempC = { status: "unavailable" };
+    roast.stats.developmentTimePercent = { status: "unavailable" };
+    roastMock.mockResolvedValue(roast);
+    reviewsMock.mockResolvedValue([{ public_slug: DEMO_SLUG, reviewer_name: null, score: 1, aroma: null, acidity: null, sweetness: null, body: null, aftertaste: null, brew_method: null, notes: "Low score control", created_at: roast.created_at }]);
+    const markup = await renderPage(DEMO_SLUG);
+    expect(markup.match(/<dd>Unavailable<\/dd>/g)).toHaveLength(3);
+    expect(markup).toContain("10:37");
+    expect(markup).toContain('aria-label="Roast curve"');
+    expect(markup).toContain("Low score control");
+    expect(markup).toContain("Submit review");
+    expect(markup).toContain("Report a problem");
+    expect(markup).not.toMatch(/NaN|<dd>null<\/dd>/);
+    vi.mocked(getRoastRatingBySlug).mockResolvedValue({ reviewCount: 1, averageScore: 1 });
+    const { generateMetadata } = await import("../app/r/[slug]/page");
+    expect(await generateMetadata({ params: Promise.resolve({ slug: DEMO_SLUG }) })).toHaveProperty("title");
+  });
+
+  it("P-4 malformed v2 schema propagates instead of becoming 404", async () => {
+    const error = new RoastSchemaError();
+    roastMock.mockRejectedValue(error);
+    await expect(renderPage(DEMO_SLUG)).rejects.toBe(error);
+    expect(notFoundMock).not.toHaveBeenCalled();
   });
 
   it("T-uncached-flags: renders on demand without a cache wrapper", async () => {

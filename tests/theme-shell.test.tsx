@@ -101,11 +101,11 @@ function roastFixture(): Roast {
     },
     curve: null,
     stats: {
-      totalRoastSeconds: 637.106,
-      firstCrackSeconds: 541.519,
-      developmentTimePercent: 15.003,
-      firstCrackTempC: null,
-      dropTempC: null,
+      totalRoastSeconds: { status: "available", value: 637.106 },
+      firstCrackSeconds: { status: "available", value: 541.519 },
+      developmentTimePercent: { status: "available", value: 15.003 },
+      firstCrackTempC: { status: "available", value: null },
+      dropTempC: { status: "available", value: null },
     },
   };
 }

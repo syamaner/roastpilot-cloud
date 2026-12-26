@@ -86,20 +86,53 @@ const summaryFields = {
   total_roast_seconds: z.number().finite(),
   development_time_percent: z.number().finite(),
 };
-export const RoastSummarySchema = z.strictObject(summaryFields);
+/** Producer-declarable observations in canonical wire order. */
+const K5 = [
+  "first_crack_at_utc", "beans_added_at_utc", "beans_dropped_at_utc",
+  "total_roast_seconds", "development_time_percent",
+] as const;
+const presentationFields = {
+  started_at_utc: isoTimestamp,
+  first_crack_at_utc: isoTimestamp.nullable(),
+  beans_added_at_utc: isoTimestamp.nullable(),
+  beans_dropped_at_utc: isoTimestamp.nullable(),
+  total_roast_seconds: z.number().finite().nullable(),
+  development_time_percent: z.number().finite().nullable(),
+};
+export const RoastSummarySchema = z.strictObject(presentationFields);
 const CuratedSummaryV1Schema = z.strictObject({
   curated_version: z.literal(1),
   ...summaryFields,
 });
 
-export interface RoastSummary {
-  started_at_utc: string;
-  first_crack_at_utc: string;
-  beans_added_at_utc: string;
-  beans_dropped_at_utc: string;
-  total_roast_seconds: number;
-  development_time_percent: number;
-}
+// G bounds v2 timestamps independently of calendar validation.
+const v2Timestamp = isoTimestamp.refine((value) =>
+  /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$/.test(value),
+);
+const CuratedSummaryV2Schema = z.strictObject({
+  curated_version: z.literal(2),
+  started_at_utc: v2Timestamp,
+  first_crack_at_utc: v2Timestamp.nullable(),
+  beans_added_at_utc: v2Timestamp.nullable(),
+  beans_dropped_at_utc: v2Timestamp.nullable(),
+  total_roast_seconds: z.number().finite().nullable(),
+  development_time_percent: z.number().finite().nullable(),
+  unavailable: z.array(z.enum(K5)).max(5),
+}).superRefine((value, ctx) => {
+  let previousRank = -1;
+  for (const key of value.unavailable) {
+    const rank = K5.indexOf(key);
+    if (rank <= previousRank) ctx.addIssue({ code: "custom", message: "Invalid observation order" });
+    previousRank = rank;
+  }
+  for (const key of K5) {
+    if ((value[key] === null) !== value.unavailable.includes(key)) {
+      ctx.addIssue({ code: "custom", message: "Invalid observation declaration" });
+    }
+  }
+});
+
+export type RoastSummary = z.infer<typeof RoastSummarySchema>;
 
 export const RoastViewRowSchema = z.strictObject({
   public_slug: z.string(),
@@ -129,12 +162,20 @@ export const ReviewViewRowSchema = z.strictObject({
   created_at: z.string(),
 });
 
+export type Measurement<T> =
+  | { status: "available"; value: T }
+  | { status: "unavailable" };
+
 export interface RoastStats {
-  totalRoastSeconds: number;
-  firstCrackSeconds: number;
-  developmentTimePercent: number;
-  firstCrackTempC: number | null;
-  dropTempC: number | null;
+  totalRoastSeconds: Measurement<number>;
+  firstCrackSeconds: Measurement<number>;
+  developmentTimePercent: Measurement<number>;
+  firstCrackTempC: Measurement<number | null>;
+  dropTempC: Measurement<number | null>;
+}
+
+function observed<T>(value: T | null): Measurement<T> {
+  return value === null ? { status: "unavailable" } : { status: "available", value };
 }
 
 export interface Roast {
@@ -218,7 +259,15 @@ function parseRoastRow(row: ReadonlyArray<string | null>): Roast {
     throw schemaError();
   }
 
-  const curated = parseVariant(row[8], CuratedSummaryV1Schema);
+  const value = parseVariant(row[8], z.unknown());
+  if (typeof value !== "object" || value === null || Array.isArray(value) ||
+      !Object.hasOwn(value, "curated_version")) throw schemaError();
+  const version = (value as Record<string, unknown>).curated_version;
+  const decoded = version === 1
+    ? CuratedSummaryV1Schema.safeParse(value)
+    : version === 2 ? CuratedSummaryV2Schema.safeParse(value) : null;
+  if (decoded === null || !decoded.success) throw schemaError();
+  const curated = decoded.data;
   const summary: RoastSummary = {
     started_at_utc: curated.started_at_utc,
     first_crack_at_utc: curated.first_crack_at_utc,
@@ -247,21 +296,24 @@ function parseRoastRow(row: ReadonlyArray<string | null>): Roast {
   if (!parsed.success) throw schemaError();
 
   const firstCrackSeconds =
-    (Date.parse(summary.first_crack_at_utc) -
-      Date.parse(summary.beans_added_at_utc)) /
-    1_000;
+    summary.first_crack_at_utc === null || summary.beans_added_at_utc === null
+      ? null
+      : (Date.parse(summary.first_crack_at_utc) -
+          Date.parse(summary.beans_added_at_utc)) / 1_000;
   // Unreachable after RoastSummarySchema validates both ISO timestamps.
   /* v8 ignore next */
-  if (!Number.isFinite(firstCrackSeconds)) throw schemaError();
+  if (firstCrackSeconds !== null && !Number.isFinite(firstCrackSeconds)) throw schemaError();
 
   return {
     ...parsed.data,
     stats: {
-      totalRoastSeconds: summary.total_roast_seconds,
-      firstCrackSeconds,
-      developmentTimePercent: summary.development_time_percent,
-      firstCrackTempC: firstCrackTempC(curve, summary),
-      dropTempC: dropTempC(curve, summary),
+      totalRoastSeconds: observed(summary.total_roast_seconds),
+      firstCrackSeconds: observed(firstCrackSeconds),
+      developmentTimePercent: observed(summary.development_time_percent),
+      firstCrackTempC: summary.first_crack_at_utc === null
+        ? { status: "unavailable" } : { status: "available", value: firstCrackTempC(curve, summary) },
+      dropTempC: summary.beans_dropped_at_utc === null
+        ? { status: "unavailable" } : { status: "available", value: dropTempC(curve, summary) },
     },
   };
 }
@@ -291,10 +343,11 @@ function nearestSampleTempC(
   eventKey: "first_crack_at_utc" | "beans_dropped_at_utc",
 ): number | null {
   const EPSILON = 1e-9;
-  if (curve === null || curve.length === 0) return null;
+  const event = summary[eventKey];
+  if (event === null || curve === null || curve.length === 0) return null;
 
   const eventElapsed =
-    (Date.parse(summary[eventKey]) - Date.parse(summary.started_at_utc)) /
+    (Date.parse(event) - Date.parse(summary.started_at_utc)) /
     1_000;
   // Unreachable after RoastSummarySchema validates both ISO timestamps.
   /* v8 ignore next */
