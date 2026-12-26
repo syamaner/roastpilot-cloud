@@ -166,7 +166,7 @@ describe("public roast page control flow", () => {
     expect(markup).not.toMatch(/NaN|<dd>null<\/dd>/);
     vi.mocked(getRoastRatingBySlug).mockResolvedValue({ reviewCount: 1, averageScore: 1 });
     const { generateMetadata } = await import("../app/r/[slug]/page");
-    expect(await generateMetadata({ params: Promise.resolve({ slug: DEMO_SLUG }) })).toHaveProperty("title");
+    expect(await generateMetadata({ params: Promise.resolve({ slug: DEMO_SLUG }) })).toHaveProperty("title", "Ethiopia Guji · 74110");
   });
 
   it("P-4 malformed v2 schema propagates instead of becoming 404", async () => {

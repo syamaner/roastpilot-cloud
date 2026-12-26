@@ -61,7 +61,11 @@ describe("v2 declaration permutations", () => {
   });
   it.each(cases)("R2-order $ids canonical=$valid", async ({ declarations, valid }) => {
     if (!valid) return rejects(cell(declarations));
-    const roast = await read(cell(declarations));
+    const pending = read(cell(declarations));
+    await expect(pending).resolves.toHaveProperty("summary", {
+      ...base, ...Object.fromEntries(declarations.map((key) => [key, null])),
+    });
+    const roast = await pending;
     expect(Object.keys(roast.summary).sort()).toEqual(Object.keys(base).sort());
     for (const key of keys) expect(roast.summary[key]).toEqual(declarations.includes(key) ? null : base[key]);
     expect(JSON.stringify(roast)).not.toContain("NaN");
@@ -174,7 +178,7 @@ describe("strict versioned observations", () => {
     const encoded = JSON.stringify(cell()).replace(`"${key}":${base[key as keyof typeof base]}`, `"${key}":1e309`);
     await expect(read(cell(), curve, encoded)).rejects.toBeInstanceOf(RoastSchemaError);
   });
-  it("R2-order validates before curve parsing and statistics", async () => {
+  it("R2-order rejects invalid summary before timestamp arithmetic", async () => {
     const parse = vi.spyOn(Date, "parse");
     try { await rejects({ ...cell(), first_crack_at_utc: null }); expect(parse).not.toHaveBeenCalled(); }
     finally { parse.mockRestore(); }
@@ -188,13 +192,25 @@ describe("independent derivation and rendering", () => {
     total_roast_seconds: ["totalRoastSeconds"], development_time_percent: ["developmentTimePercent"],
   };
   it.each(keys)("S-2 independent missing observation %s", async (key) => {
-    const roast = await read(cell([key]));
     const expected = { ...baseline };
     for (const stat of impacts[key]) expected[stat] = unavailable;
+    const pending = read(cell([key]));
+    await expect(pending).resolves.toHaveProperty("stats", expected);
+    const roast = await pending;
     expect(roast.stats).toEqual(expected);
     const markup = renderToStaticMarkup(<RoastHeadline roast={roast} />);
     expect(markup.match(/<dd>Unavailable<\/dd>/g)).toHaveLength(impacts[key].length);
     expect(markup).not.toMatch(/NaN|<dd>null<\/dd>|<dd>—<\/dd>/);
+  });
+  it.each(["first crack", "charge"].flatMap((operand) =>
+    [NaN, Infinity, -Infinity].map((instant) => ({ operand, instant })),
+  ))("S-2 finite duration guard fails closed on nonfinite $operand instant $instant", async ({ operand, instant }) => {
+    const firstCrackInstant = Date.parse(base.first_crack_at_utc);
+    const parse = vi.spyOn(Date, "parse");
+    if (operand === "charge") parse.mockReturnValueOnce(firstCrackInstant);
+    parse.mockReturnValueOnce(instant);
+    try { await expect(read(cell())).rejects.toBeInstanceOf(RoastSchemaError); }
+    finally { parse.mockRestore(); }
   });
   it("S-3 known event without samples stays available(null)", async () => {
     for (const samples of [null, [], [{ ...curve[0], elapsed_s: null }], [{ ...curve[0], bean_temp_c: null }]]) {

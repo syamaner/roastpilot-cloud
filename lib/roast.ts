@@ -297,14 +297,12 @@ function parseRoastRow(row: ReadonlyArray<string | null>): Roast {
   });
   if (!parsed.success) throw schemaError();
 
-  const firstCrackSeconds =
-    summary.first_crack_at_utc === null || summary.beans_added_at_utc === null
-      ? null
-      : (Date.parse(summary.first_crack_at_utc) -
-          Date.parse(summary.beans_added_at_utc)) / 1_000;
-  // Unreachable after RoastSummarySchema validates both ISO timestamps.
-  /* v8 ignore next */
-  if (firstCrackSeconds !== null && !Number.isFinite(firstCrackSeconds)) throw schemaError();
+  let firstCrackSeconds: number | null = null;
+  if (summary.first_crack_at_utc !== null && summary.beans_added_at_utc !== null) {
+    firstCrackSeconds = (Date.parse(summary.first_crack_at_utc) -
+      Date.parse(summary.beans_added_at_utc)) / 1_000;
+    if (!Number.isFinite(firstCrackSeconds)) throw schemaError();
+  }
 
   return {
     ...parsed.data,

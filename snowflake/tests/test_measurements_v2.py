@@ -1,4 +1,4 @@
-"""Versioned measurement SQL structure and finite oracle; no live SQL proof."""
+"""Versioned measurement SQL structure and finite model only; no live SQL proof."""
 from __future__ import annotations
 
 import hashlib
@@ -142,9 +142,18 @@ WRITER_GUARDS = {
 @pytest.mark.parametrize('name', WRITER_GUARDS)
 def test_w2_independent_guard(name: str) -> None:
     token = WRITER_GUARDS[name]
-    assert token in GUARD
+    # Identical VARCHAR checks protect separate declaration and value loops.
+    # Anchor each obligation to its own branch so the other cannot mask removal.
+    region = GUARD
+    if name == 'entry_type':
+        start = GUARD.index('for v_unavailable_index in ')
+        region = GUARD[start:GUARD.index('v_previous_rank := v_rank;', start)]
+    elif name == 'observed_type':
+        start = GUARD.index('elseif (v_measurement_index < 3) then')
+        region = GUARD[start:GUARD.index('      else\n', start)]
+    assert token in region
     # The immediately enclosing guard must reject through the existing error.
-    tail = GUARD[GUARD.index(token):]
+    tail = region[region.index(token):]
     assert tail.index('raise invalid_payload;') < tail.index('end if;')
 
 
@@ -245,8 +254,8 @@ def test_recompute_does_not_interpret_version() -> None:
 
 
 def test_sv2_order_all_32_subsets_and_294_permutations_independent_oracle() -> None:
-    """Check the finite declaration rule, not Snowflake execution results."""
-    # Independent oracle: sort by the fixed rank table, not membership rebuilding.
+    """Check a finite declaration model only; this does not execute Snowflake SQL."""
+    # Finite model oracle only: sort by fixed ranks, not membership rebuilding.
     ranks = {'first_crack_at_utc': 0, 'beans_added_at_utc': 1,
              'beans_dropped_at_utc': 2, 'total_roast_seconds': 3,
              'development_time_percent': 4}
