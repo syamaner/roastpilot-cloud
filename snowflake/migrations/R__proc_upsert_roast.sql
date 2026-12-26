@@ -217,8 +217,10 @@ begin
         v_previous_rank := v_rank;
       end for;
     end if;
-    if (coalesce(typeof(v_payload:summary:started_at_utc) <> 'VARCHAR'
-        or not regexp_like(v_payload:summary:started_at_utc::string, '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$'), true)
+    if (coalesce(typeof(v_payload:summary:started_at_utc) <> 'VARCHAR', true)) then
+      raise invalid_payload;
+    end if;
+    if (coalesce(not regexp_like(v_payload:summary:started_at_utc::string, '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$'), true)
         or try_to_timestamp_tz(v_payload:summary:started_at_utc::string) is null) then
       raise invalid_payload;
     end if;
@@ -230,8 +232,10 @@ begin
           raise invalid_payload;
         end if;
       elseif (v_measurement_index < 3) then
-        if (coalesce(typeof(v_measurement) <> 'VARCHAR'
-            or not regexp_like(v_measurement::string, '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$'), true)
+        if (coalesce(typeof(v_measurement) <> 'VARCHAR', true)) then
+          raise invalid_payload;
+        end if;
+        if (coalesce(not regexp_like(v_measurement::string, '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$'), true)
             or try_to_timestamp_tz(v_measurement::string) is null) then
           raise invalid_payload;
         end if;

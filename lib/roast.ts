@@ -100,7 +100,8 @@ const presentationFields = {
   development_time_percent: z.number().finite().nullable(),
 };
 export const RoastSummarySchema = z.strictObject(presentationFields);
-const CuratedSummaryV1Schema = z.strictObject({
+/** Closed v1 wire decoder, before presentation revalidation. */
+export const CuratedSummaryV1Schema = z.strictObject({
   curated_version: z.literal(1),
   ...summaryFields,
 });
@@ -109,7 +110,8 @@ const CuratedSummaryV1Schema = z.strictObject({
 const v2Timestamp = isoTimestamp.refine((value) =>
   /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$/.test(value),
 );
-const CuratedSummaryV2Schema = z.strictObject({
+/** Closed v2 wire decoder, before presentation revalidation. */
+export const CuratedSummaryV2Schema = z.strictObject({
   curated_version: z.literal(2),
   started_at_utc: v2Timestamp,
   first_crack_at_utc: v2Timestamp.nullable(),

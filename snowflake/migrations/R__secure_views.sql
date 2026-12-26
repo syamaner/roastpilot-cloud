@@ -45,7 +45,8 @@ select
   )
   when typeof(r.summary:curated_version) = 'INTEGER' and r.summary:curated_version = 2::variant
    and typeof(r.summary:unavailable) = 'ARRAY'
-   and array_size(r.summary:unavailable) =
+  then case
+  when array_size(r.summary:unavailable) =
        iff(array_contains('first_crack_at_utc'::variant, r.summary:unavailable), 1, 0) +
        iff(array_contains('beans_added_at_utc'::variant, r.summary:unavailable), 1, 0) +
        iff(array_contains('beans_dropped_at_utc'::variant, r.summary:unavailable), 1, 0) +
@@ -75,6 +76,7 @@ select
       iff(array_contains('development_time_percent'::variant, r.summary:unavailable) and r.summary:development_time_percent is null, 'development_time_percent', null)
     )
   )
+  else null end
   else null end as summary,
   (
     select array_agg(

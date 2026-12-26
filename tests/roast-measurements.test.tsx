@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RoastHeadline } from "../components/RoastHeadline";
 import { executeStatement, type SqlApiResult } from "../lib/sqlapi";
-import { dropTempC, firstCrackTempC, getRoastBySlug, RoastSchemaError, type RoastStats } from "../lib/roast";
+import { CuratedSummaryV1Schema, CuratedSummaryV2Schema, dropTempC, firstCrackTempC, getRoastBySlug, RoastSchemaError, type RoastStats } from "../lib/roast";
 
 vi.mock("../lib/sqlapi", () => ({ executeStatement: vi.fn() }));
 const keys = ["first_crack_at_utc", "beans_added_at_utc", "beans_dropped_at_utc", "total_roast_seconds", "development_time_percent"] as const;
@@ -68,6 +68,78 @@ describe("v2 declaration permutations", () => {
   });
 });
 
+// Exercise the closed wire decoders directly: downstream presentation validation
+// must not mask a weakened wire guard.
+describe("isolated wire guards", () => {
+  it("wire controls accept v1 and v2 before presentation", () => {
+    expect(CuratedSummaryV1Schema.safeParse({ ...base, curated_version: 1 }).success).toBe(true);
+    expect(CuratedSummaryV2Schema.safeParse(cell()).success).toBe(true);
+  });
+  it.each(Object.keys(base))("wire v1 rejects null %s", (key) => {
+    expect(CuratedSummaryV1Schema.safeParse({ ...base, curated_version: 1, [key]: null }).success).toBe(false);
+  });
+  it.each(["curated_version", ...Object.keys(base)])("wire v1 requires %s", (key) => {
+    const value: Record<string, unknown> = { ...base, curated_version: 1 }; delete value[key];
+    expect(CuratedSummaryV1Schema.safeParse(value).success).toBe(false);
+  });
+  it.each([
+    { curated_version: 2 }, { curated_version: "1" }, { curated_version: null },
+    { unavailable: [] }, { private: "secret" }, { total_roast_seconds: "0" },
+    { development_time_percent: {} }, { started_at_utc: "2026-02-30T12:00:00Z" },
+  ])("wire v1 closed grammar %j", (patch) => {
+    expect(CuratedSummaryV1Schema.safeParse({ ...base, curated_version: 1, ...patch }).success).toBe(false);
+  });
+  it.each(["total_roast_seconds", "development_time_percent"])("wire v1 nonfinite %s", (key) => {
+    for (const value of [NaN, Infinity, -Infinity]) {
+      expect(CuratedSummaryV1Schema.safeParse({ ...base, curated_version: 1, [key]: value }).success).toBe(false);
+    }
+  });
+  it.each(["curated_version", ...Object.keys(base), "unavailable"])("wire v2 requires %s", (key) => {
+    const value = cell(); delete value[key];
+    expect(CuratedSummaryV2Schema.safeParse(value).success).toBe(false);
+  });
+  it("wire v2 rejects null start", () => {
+    expect(CuratedSummaryV2Schema.safeParse({ ...cell(), started_at_utc: null }).success).toBe(false);
+  });
+  it.each(["started_at_utc", ...keys.slice(0, 3)])("wire v2 calendar %s", (key) => {
+    expect(CuratedSummaryV2Schema.safeParse({ ...cell(), [key]: "2026-02-30T12:00:00Z" }).success).toBe(false);
+  });
+  it.each(["started_at_utc", ...keys.slice(0, 3)])("wire v2 precision %s", (key) => {
+    expect(CuratedSummaryV2Schema.safeParse({ ...cell(), [key]: "2026-06-07T12:00:00.1234567890Z" }).success).toBe(false);
+    expect(CuratedSummaryV2Schema.safeParse({ ...cell(), [key]: "2026-06-07T12:00:00.123456789Z" }).success).toBe(true);
+  });
+  it.each(["total_roast_seconds", "development_time_percent"])("wire v2 numeric type %s", (key) => {
+    expect(CuratedSummaryV2Schema.safeParse({ ...cell(), [key]: "0" }).success).toBe(false);
+    expect(CuratedSummaryV2Schema.safeParse({ ...cell(), [key]: 0 }).success).toBe(true);
+  });
+  it.each(["total_roast_seconds", "development_time_percent"])("wire v2 nonfinite %s", (key) => {
+    for (const value of [NaN, Infinity, -Infinity]) {
+      expect(CuratedSummaryV2Schema.safeParse({ ...cell(), [key]: value }).success).toBe(false);
+    }
+  });
+  it.each(keys)("wire v2 equivalence %s", (key) => {
+    expect(CuratedSummaryV2Schema.safeParse({ ...cell(), [key]: null }).success).toBe(false);
+    expect(CuratedSummaryV2Schema.safeParse({ ...cell(), unavailable: [key] }).success).toBe(false);
+    expect(CuratedSummaryV2Schema.safeParse(cell([key])).success).toBe(true);
+  });
+  it.each(cases)("wire v2 order $ids canonical=$valid", ({ declarations, valid }) => {
+    expect(CuratedSummaryV2Schema.safeParse(cell(declarations)).success).toBe(valid);
+  });
+  it.each([
+    { unavailable: [keys[0], keys[0]], first_crack_at_utc: null },
+    { unavailable: [...keys, keys[0]] }, { unavailable: ["unknown"] },
+    { unavailable: ["started_at_utc"] }, { unavailable: [0] },
+    { unavailable: null }, { unavailable: "" }, { private: "secret" },
+    { curated_version: 3 }, { curated_version: "2" }, { curated_version: null },
+    { first_crack_at_utc: 123 }, { first_crack_at_utc: [] },
+    { started_at_utc: "2026-06-07T12:00Z" },
+    { started_at_utc: "2026-06-07T12:00:00" },
+    { started_at_utc: "2026-06-07T12:00:00+99:99" },
+  ])("wire v2 closed grammar %j", (patch) => {
+    expect(CuratedSummaryV2Schema.safeParse({ ...cell(), ...patch }).success).toBe(false);
+  });
+});
+
 describe("strict versioned observations", () => {
   it.each(Object.keys(base))("V1-3 rejects v1 null %s", async (key) => rejects({ ...base, curated_version: 1, [key]: null }));
   it("V1-3 rejects paired v1 FC and development null", async () => rejects({ ...base, curated_version: 1, first_crack_at_utc: null, development_time_percent: null }));
@@ -91,6 +163,10 @@ describe("strict versioned observations", () => {
   ])("R2-rej malformed v2 %j", async (patch) => rejects({ ...cell(), ...patch }));
   it.each([null, [], "summary", 2])("R2-rej non-object %j", rejects);
   it.each(["started_at_utc", ...keys.slice(0, 3)])("R2-timestamp rejects calendar-invalid %s", async (key) => rejects({ ...cell(), [key]: "2026-02-30T12:00:00Z" }));
+  it.each(["started_at_utc", ...keys.slice(0, 3)])("R2-timestamp rejects out-of-range offset %s", async (key) => rejects({ ...cell(), [key]: "2026-06-07T12:00:00+99:99" }));
+  it.each([null, "2026-02-30T12:00:00Z", "2026-06-07T12:00:00+99:99"])("R2-start rejects invalid anchor with both temperature events unavailable %j", async (started_at_utc) => {
+    await rejects({ ...cell([keys[0], keys[2]]), started_at_utc });
+  });
   it.each(["Z", "+00:00", "-05:30", "+14:00"])("R2-timestamp accepts grammar G offset %s", async (offset) => {
     expect((await read({ ...cell(), started_at_utc: `2026-06-07T12:00:00.123456789${offset}` })).summary.started_at_utc).toContain(offset);
   });

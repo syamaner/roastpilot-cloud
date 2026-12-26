@@ -18,7 +18,8 @@ K5 = ['first_crack_at_utc', 'beans_added_at_utc', 'beans_dropped_at_utc',
       'total_roast_seconds', 'development_time_percent']
 V1 = BASE_SLUG_REGION[BASE_SLUG_REGION.index('  object_construct_keep_null('):BASE_SLUG_REGION.index(' as summary,')]
 V2_START = VIEW.index("  when typeof(r.summary:curated_version)")
-V2_THEN = VIEW.index('\n  then\n', V2_START)
+TYPE_END = VIEW.index('\n  then case\n', V2_START)
+V2_THEN = VIEW.index('\n  then\n', TYPE_END)
 SELECTOR = VIEW[V2_START:V2_THEN]
 V2 = VIEW[V2_THEN + len('\n  then\n'):VIEW.index(' as summary,', V2_THEN)]
 START = '  -- v2 create grammar; absence is declared, never inferred from raw null.\n'
@@ -56,7 +57,7 @@ def test_sv2_1_discriminator_and_membership_bounds() -> None:
     assert "typeof(r.summary:curated_version) = 'INTEGER'" in SELECTOR
     assert 'r.summary:curated_version = 2::variant' in SELECTOR
     assert "typeof(r.summary:unavailable) = 'ARRAY'" in SELECTOR
-    expected = 'and array_size(r.summary:unavailable) = ' + ' + '.join(f'iff({member(k)}, 1, 0)' for k in K5)
+    expected = 'when array_size(r.summary:unavailable) = ' + ' + '.join(f'iff({member(k)}, 1, 0)' for k in K5)
     assert compact(expected) in compact(SELECTOR)
 
 
@@ -122,13 +123,13 @@ WRITER_GUARDS = {
     'entry_type': "if (coalesce(typeof(v_measurement) <> 'VARCHAR', true)) then",
     'rank_known': 'v_rank is null',
     'rank_increasing': 'coalesce(v_rank <= v_previous_rank, true)',
-    'start_type': "coalesce(typeof(v_payload:summary:started_at_utc) <> 'VARCHAR'",
-    'start_grammar': f"or not regexp_like(v_payload:summary:started_at_utc::string, '{G_CONTRACT}'), true)",
+    'start_type': "if (coalesce(typeof(v_payload:summary:started_at_utc) <> 'VARCHAR', true)) then",
+    'start_grammar': f"coalesce(not regexp_like(v_payload:summary:started_at_utc::string, '{G_CONTRACT}'), true)",
     'start_instant': 'or try_to_timestamp_tz(v_payload:summary:started_at_utc::string) is null',
     'declaration': 'if (array_contains(to_variant(v_summary_key), v_unavailable)) then',
     'sql_absence': 'if (v_measurement is not null) then',
-    'observed_type': "coalesce(typeof(v_measurement) <> 'VARCHAR'\n            or not regexp_like",
-    'observed_grammar': f"or not regexp_like(v_measurement::string, '{G_CONTRACT}'), true)",
+    'observed_type': "if (coalesce(typeof(v_measurement) <> 'VARCHAR', true)) then",
+    'observed_grammar': f"coalesce(not regexp_like(v_measurement::string, '{G_CONTRACT}'), true)",
     'observed_instant': 'or try_to_timestamp_tz(v_measurement::string) is null',
     'numeric_type': "if (coalesce(typeof(v_measurement) not in ('INTEGER', 'DECIMAL', 'DOUBLE'), true)) then",
     'finite_nan': "'NaN'::double",
@@ -246,7 +247,9 @@ def test_recompute_does_not_interpret_version() -> None:
 def test_sv2_order_all_32_subsets_and_294_permutations_independent_oracle() -> None:
     """Check the finite declaration rule, not Snowflake execution results."""
     # Independent oracle: sort by the fixed rank table, not membership rebuilding.
-    ranks = dict(zip(K5, range(5), strict=True))
+    ranks = {'first_crack_at_utc': 0, 'beans_added_at_utc': 1,
+             'beans_dropped_at_utc': 2, 'total_roast_seconds': 3,
+             'development_time_percent': 4}
     projection_order = re.findall(r", '([a-z_]+)', null\)", SELECTOR[SELECTOR.index('and r.summary:unavailable ='):])
     assert projection_order == K5
     accepted = rejected = 0
@@ -260,3 +263,137 @@ def test_sv2_order_all_32_subsets_and_294_permutations_independent_oracle() -> N
             rejected += not actual
     assert (accepted, rejected) == (32, 294)
     assert [K5[1], K5[0]] != [k for k in projection_order if k in K5[:2]]
+
+
+# Approved v2 grammar snapshot: every connective, rejection and branch is closed.
+EXPECTED_WRITER_GUARD = """  -- v2 create grammar; absence is declared, never inferred from raw null.
+  if (v_payload:summary:curated_version is not null) then
+    if (coalesce(typeof(v_payload:summary:curated_version) <> 'INTEGER', true)) then
+      raise invalid_payload;
+    end if;
+    if (coalesce(v_payload:summary:curated_version::number <> 2, true)) then
+      raise invalid_payload;
+    end if;
+    v_summary_keys := object_keys(v_payload:summary);
+    if (coalesce(array_size(v_summary_keys) > 8, true)) then
+      raise invalid_payload;
+    end if;
+    for v_summary_index in 0 to array_size(v_summary_keys) - 1 do
+      v_summary_key := get(v_summary_keys, v_summary_index)::string;
+      if (coalesce(v_summary_key not in ('curated_version', 'unavailable', 'started_at_utc', 'first_crack_at_utc', 'beans_added_at_utc', 'beans_dropped_at_utc', 'total_roast_seconds', 'development_time_percent'), true)) then
+        raise invalid_payload;
+      end if;
+    end for;
+    if (coalesce(typeof(v_payload:summary:unavailable) <> 'ARRAY', true)) then
+      raise invalid_payload;
+    end if;
+    v_unavailable := v_payload:summary:unavailable;
+    if (coalesce(array_size(v_unavailable) > 5, true)) then
+      raise invalid_payload;
+    end if;
+    v_previous_rank := -1;
+    if (array_size(v_unavailable) > 0) then
+      for v_unavailable_index in 0 to array_size(v_unavailable) - 1 do
+        v_measurement := get(v_unavailable, v_unavailable_index);
+        if (coalesce(typeof(v_measurement) <> 'VARCHAR', true)) then
+          raise invalid_payload;
+        end if;
+        v_rank := array_position(v_measurement, v_measurement_keys);
+        if (v_rank is null or coalesce(v_rank <= v_previous_rank, true)) then
+          raise invalid_payload;
+        end if;
+        v_previous_rank := v_rank;
+      end for;
+    end if;
+    if (coalesce(typeof(v_payload:summary:started_at_utc) <> 'VARCHAR', true)) then
+      raise invalid_payload;
+    end if;
+    if (coalesce(not regexp_like(v_payload:summary:started_at_utc::string, '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$'), true)
+        or try_to_timestamp_tz(v_payload:summary:started_at_utc::string) is null) then
+      raise invalid_payload;
+    end if;
+    for v_measurement_index in 0 to 4 do
+      v_summary_key := get(v_measurement_keys, v_measurement_index)::string;
+      v_measurement := get(v_payload:summary, v_summary_key);
+      if (array_contains(to_variant(v_summary_key), v_unavailable)) then
+        if (v_measurement is not null) then
+          raise invalid_payload;
+        end if;
+      elseif (v_measurement_index < 3) then
+        if (coalesce(typeof(v_measurement) <> 'VARCHAR', true)) then
+          raise invalid_payload;
+        end if;
+        if (coalesce(not regexp_like(v_measurement::string, '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$'), true)
+            or try_to_timestamp_tz(v_measurement::string) is null) then
+          raise invalid_payload;
+        end if;
+      else
+        if (coalesce(typeof(v_measurement) not in ('INTEGER', 'DECIMAL', 'DOUBLE'), true)) then
+          raise invalid_payload;
+        end if;
+        if (coalesce(v_measurement::double in ('NaN'::double, 'inf'::double, '-inf'::double), true)) then
+          raise invalid_payload;
+        end if;
+      end if;
+    end for;
+  end if;
+
+"""
+
+def test_w2_complete_normalised_guard() -> None:
+    """Reject any changed connective or added writer branch."""
+    assert compact(GUARD) == compact(EXPECTED_WRITER_GUARD)
+
+
+def expected_view_v2() -> str:
+    """Build the closed expected SQL from contract literals, never source tokens."""
+    membership = ' + '.join(f'iff({member(k)}, 1, 0)' for k in K5)
+    ordered = ', '.join(f"iff({member(k)}, '{k}', null)" for k in K5)
+    selector = (
+        "when typeof(r.summary:curated_version) = 'INTEGER' and r.summary:curated_version = 2::variant "
+        "and typeof(r.summary:unavailable) = 'ARRAY' then case "
+        f"when array_size(r.summary:unavailable) = {membership} "
+        f"and r.summary:unavailable = to_variant(array_construct_compact( {ordered} )) then "
+    )
+    values = ["'curated_version', 2"]
+    for key in O1:
+        declaration = f'not {member(key)} and ' if key in K5 else ''
+        if key in O1[:4]:
+            check = f"typeof(r.summary:{key}) = 'VARCHAR' and regexp_like(r.summary:{key}::string, '{G_CONTRACT}')"
+            value = f'r.summary:{key}::string'
+        else:
+            check = f"typeof(r.summary:{key}) in ('INTEGER', 'DECIMAL', 'DOUBLE')"
+            value = f'r.summary:{key}'
+        values.append(f"'{key}', case when {declaration}{check} then {value} else null end")
+    markers = ', '.join(f"iff({member(k)} and r.summary:{k} is null, '{k}', null)" for k in K5)
+    values.append(f"'unavailable', array_construct_compact( {markers} )")
+    return selector + 'object_construct_keep_null( ' + ', '.join(values) + ' ) else null end else null end'
+
+
+def test_sv2_complete_normalised_expression() -> None:
+    """Pin both selectors, every projected value and marker, and branch closure."""
+    actual = VIEW[V2_START:VIEW.index(' as summary,', V2_START)]
+    assert compact(actual) == compact(expected_view_v2())
+
+
+def test_sv2_array_operations_only_inside_type_guard() -> None:
+    """The array type guard must precede a separate CASE containing every operation."""
+    outer = VIEW[V2_START:TYPE_END]
+    assert compact(outer) == (
+        "when typeof(r.summary:curated_version) = 'INTEGER' and r.summary:curated_version = 2::variant "
+        "and typeof(r.summary:unavailable) = 'ARRAY'"
+    )
+    assert 'array_' not in outer
+    assert SELECTOR[TYPE_END - V2_START:].startswith('\n  then case\n  when array_size(')
+
+
+def test_w2_timestamp_types_precede_cast_guards() -> None:
+    """Independent IF statements establish string types before timestamp casts."""
+    for expr in ['v_payload:summary:started_at_utc', 'v_measurement']:
+        expected = (
+            f"if (coalesce(typeof({expr}) <> 'VARCHAR', true)) then "
+            "raise invalid_payload; end if; "
+            f"if (coalesce(not regexp_like({expr}::string, '{G_CONTRACT}'), true) "
+            f"or try_to_timestamp_tz({expr}::string) is null) then raise invalid_payload; end if;"
+        )
+        assert compact(expected) in compact(GUARD)
