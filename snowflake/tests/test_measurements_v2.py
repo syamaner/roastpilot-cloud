@@ -33,8 +33,20 @@ def member(key: str) -> str:
 
 
 def compact(text: str) -> str:
-    """Normalise whitespace for structural comparisons only."""
-    return ' '.join(text.split())
+    """Normalise SQL whitespace while preserving every quoted literal byte."""
+    parts = re.split(r"('(?:''|[^'])*')", text)
+    return ''.join(part if index % 2 else re.sub(r'\s+', ' ', part)
+                   for index, part in enumerate(parts)).strip()
+
+
+@pytest.mark.parametrize(('sql', 'expected'), [
+    ("  case\n  when true\tthen  1  end  ", "case when true then 1 end"),
+    ("  select\n  'a  b\tc'  ", "select 'a  b\tc'"),
+    ("  select\n  'a''  b\tc'  ", "select 'a''  b\tc'"),
+])
+def test_compact_preserves_literal_bytes(sql: str, expected: str) -> None:
+    """Collapse structural whitespace without changing SQL string content."""
+    assert compact(sql) == expected
 
 
 def pairs() -> dict[str, str]:
@@ -380,9 +392,14 @@ def expected_view_v2() -> str:
 
 
 def test_sv2_complete_normalised_expression() -> None:
-    """Pin both selectors, every projected value and marker, and branch closure."""
-    actual = VIEW[V2_START:VIEW.index(' as summary,', V2_START)]
-    assert compact(actual) == compact(expected_view_v2())
+    """Pin the entire summary CASE from the stable prefix through its alias."""
+    prefix = BASE_SLUG_REGION[:BASE_SLUG_REGION.index('  object_construct_keep_null(')]
+    start = VIEW.index('create or replace secure view roast_by_slug')
+    end = VIEW.index(' as summary,', start) + len(' as summary,')
+    actual = VIEW[start:end]
+    expected = (prefix + '  case\n  when r.summary:curated_version is null then\n'
+                + V1 + '\n  ' + expected_view_v2() + ' as summary,')
+    assert compact(actual) == compact(expected)
 
 
 def test_sv2_array_operations_only_inside_type_guard() -> None:
