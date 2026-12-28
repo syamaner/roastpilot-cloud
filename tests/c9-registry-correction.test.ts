@@ -13,7 +13,7 @@ const digest = (text: string) => createHash("sha256").update(text).digest("hex")
 // Derived from the pinned c2ad512 base before editing.
 const c9Digest = "7f00c9db3276f1f630085d2b0a12e73b4ee1b85dc3fdd55197c8ee7d099593c4";
 const baseDigest = "46a5d0d7411405f68ea435704fb615fd33eff90953276e7294eee856b76a096a";
-const claim = /\bG[1-6](?:[–-]G?[1-6])?\s+(?:(?:is|are|has been|have been)\s+)?(?:complete(?:d)?|qualified|verified|passed|cleared)\b|(?<!\bno )\b(?:trial|inventory)\s+(?:has run|ran|was executed|executed|is complete|completed)\b|\b(?:rollout|activation|deployment)\s+(?:(?:is|was|has been)\s+)?(?:complete(?:d)?|enabled|approved|verified)\b|\bcloud\s+sync\s+(?:is|stays)\s+(?:on|active|enabled)\b/i;
+const claim = /(?<!\bno )\b(?:G[1-6](?:[–-]G?[1-6])?|(?:all\s+)?gates?)[`\s]+(?:(?:is|are|has|have|was|were|has been|have been)[`\s]+)?(?:complete(?:d)?|qualified|verified|passed|cleared)\b|(?<!\bno )\b(?:trials?|inventory)[`\s]+(?:(?:has|have|was|were|has been|have been|is|are)[`\s]+)?(?:run|ran|executed|complete(?:d)?|passed)\b|\b(?:rollout|activation|deployment)[`\s]+(?:(?:is|was|has|has been)[`\s]+)?(?:complete(?:d)?|enabled|approved|verified|granted|passed)\b|\bcloud\s+sync\s+(?:is|stays|was|has been)\s+(?:now\s+)?(?:on|active|enabled|live)\b|(?:\bC9(?:\s+delivery)?|#576)\s+(?:(?:is|was|has been)\s+)?complete(?:d)?\b/i;
 
 it("RG-1: historical C9 bytes", () => {
   expect(start).toBeGreaterThan(0);
@@ -60,7 +60,7 @@ it.each([
   "The factory remains decommissioned. This correction grants no pipeline powers."
 ])("RG-5: %s", (required) => { expect(correction).toContain(required); });
 it("RG-5: no gate rows, qualification or positive completion claim", () => {
-  expect(correction).not.toMatch(/\| G[1-6] \|/);
+  expect(correction).not.toMatch(/\|\s*G[1-6]\s*\|/);
   expect(correction).not.toMatch(/\bqualified\b/i);
   expect(correction).not.toMatch(claim);
 });
@@ -75,3 +75,54 @@ it.each([
   "**All work ships via the compliant model** (superseding the retired factory-first\nplan):",
   "including any current or future epic work (C7 Ops, C8) — the \"C2 onward is factory-first\" rule below is\n**retired** along with the factory (see the decommission notice at the top)."
 ])("RG-6 protected: %s", (required) => { expect(registry).toContain(required); });
+
+it.each([
+  "|G1|operator-only; not performed|",
+  "| G2 | operator-only; not performed |",
+  "|\tG6\t|operator-only; not performed|"
+])("RG-5 gate row control: %s", (bad) => {
+  expect(correction + "\n" + bad).toMatch(/\|\s*G[1-6]\s*\|/);
+});
+
+it.each([
+  "G1 is qualified.",
+  "G2 has been verified.",
+  "G3 passed.",
+  "G4 is cleared.",
+  "G5 is complete.",
+  "G6 has been completed.",
+  "G1–G6 are complete.",
+  "The trial has run.",
+  "The trial ran.",
+  "The trial was executed.",
+  "The trial completed.",
+  "Inventory executed successfully.",
+  "Inventory is complete.",
+  "Rollout is complete.",
+  "Activation is approved.",
+  "Deployment completed.",
+  "Cloud sync is enabled.",
+  "Cloud sync stays on.",
+  "G1 has passed.",
+  "G2 was verified.",
+  "Trial has been run.",
+  "Trial has been executed.",
+  "Trials have run.",
+  "All gates are cleared.",
+  "Rollout has completed.",
+  "Cloud sync is now enabled.",
+  "Cloud sync is now live.",
+  "Activation has been granted.",
+  "C9 delivery is complete.",
+  "#576 is complete."
+])("RG-5 control: %s", (bad) => { expect(correction + "\n" + bad).toMatch(claim); });
+it.each([
+  "No trial has run.",
+  "No inventory has run.",
+  "G1–G6 remain operator-only and unperformed, and cloud sync stays off.",
+  "No gate is cleared by this checklist."
+])("RG-5 negative: %s", (good) => { expect(good).not.toMatch(claim); });
+
+it("RG-7: exact approved correction subsection bytes", () => {
+  expect(digest(correction)).toBe("51885c9b8e2170b03e09537f9df42c06eb383dab00c50cefbc5127f0560e1f2b");
+});

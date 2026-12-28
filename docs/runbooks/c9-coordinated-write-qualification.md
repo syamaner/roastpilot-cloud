@@ -1,22 +1,25 @@
 # C9 coordinated-write qualification checklist
 
 This checklist records evidence for a later separately authorised synthetic DEV trial and gives no live execution authority.
+
 No trial has run.
+
 A completed checklist, a structural verifier verdict or an offline test is not evidence of warehouse behaviour.
+
 G1–G6 remain operator-only and unperformed, and cloud sync stays off.
 
 Each existing verifier keeps its distinct scope; none is extended or replaced here.
 Use the [deletion and retry recording](c9-qualification.md), [fleet transition evidence](c9-transition-qualification.md), [prefix enumeration](c9-prefix-enumeration.md), [capture qualification](c9-capture-qualification.md), [restore reconciliation](c9-restore-reconciliation.md), [restore baseline](c9-restore-baseline.md), [numeric verification](c9-restore-numeric.md) and [protected offline check](c9-restore-target-cli.md) within their existing limits.
 Shared reports contain no real roasts, credentials, raw notes, public identifiers, slugs, query IDs or stage paths.
-Sensitive receipts stay in the protected store under the [backup manifest's protected evidence controls](backup-export.md).
+Session and transaction identities and reviewer data stay only in protected evidence. Sensitive receipts stay in the protected store under the [backup manifest's protected evidence controls](backup-export.md).
 
 ## Conditions and schedule
 
+- [ ] Bind the protected record to one approved synthetic target, software and migration revisions, role inventory, session identities A and B, independent observer C, test cohort, clock source, operation IDs and evidence owner. Use separate disposable identities per case. Keep sensitive receipts in protected evidence only. No real roasts, credentials, raw notes, public identifiers or stage paths in shared reports.
 - [ ] Record lock behaviour: missing or duplicate coordination row, lock wait, timeout and deadlock are never a pass alone. None alone establishes success, refusal or rollback. Record actual terminal outcomes with independent fresh readback. A wait may precede a verified commit. Unknowns fail closed. Do not repair the account or rows during a trial. No numeric timeout or budget is selected.
 - [ ] Operator seed and live verifier tools are not run concurrently with the trial and never bypass ordering or tombstone enforcement.
-- [ ] Record transaction ownership: upsert_roast, delete_roast, load_roast_telemetry and submit_review reject caller transactions and each owns its public writer transaction. recompute_reference_summary enters coordination without opening its own transaction and depends on an enclosing transaction; cloud_sync_enter raises -20022 without one. Observe submit_review recomputation in its owner context. This checklist adds no wrapper or test hook. Sources: R__proc_upsert_roast.sql:17,331–336; R__proc_delete_roast.sql:15,42–47; R__proc_load_roast_telemetry.sql:34,64–69; R__proc_submit_review.sql:48,74–79; R__proc_recompute_summary.sql:30,40; R__proc_cloud_sync_enter.sql:10,20–22.
+- [ ] Record transaction ownership: upsert_roast, delete_roast, load_roast_telemetry and submit_review reject caller transactions and each owns its public writer transaction. recompute_reference_summary enters coordination without opening its own transaction and depends on an enclosing caller-owned transaction; cloud_sync_enter raises -20022 without one. Observe submit_review recomputation in its owner context. This checklist adds no wrapper or test hook. Sources: R__proc_upsert_roast.sql:17,331–336; R__proc_delete_roast.sql:15,42–47; R__proc_load_roast_telemetry.sql:34,64–69; R__proc_submit_review.sql:48,74–79; R__proc_recompute_summary.sql:30,40; R__proc_cloud_sync_enter.sql:10,20–22.
 
-- [ ] Bind the protected record to one approved synthetic target, software and migration revisions, role inventory, session identities A and B, independent observer C, test cohort, clock source, operation IDs and evidence owner. Use separate disposable identities per case. Keep sensitive receipts in protected evidence only. No real roasts, credentials, raw notes, public identifiers or stage paths in shared reports.
 - [ ] Establish two genuinely independent connections and fresh observer reads. Verify `READ_CONSISTENCY_MODE=GLOBAL` only through a mechanism separately approved for G1. If it is absent, changes or cannot be verified, qualification fails closed and the decision returns to the operator. Verify transaction continuity across coordination. Verify exactly one coordination row and permitted procedure access, no unintended direct writer or public read grants. Verify submit_review resolves its intended recomputation in the owner context. Never adjust the account or expand permissions to make a test pass.
 - [ ] Capture initial committed state, bound each request and its input revision, record actual server query and transaction identities, server ordering evidence, terminal result, received response, fresh independent readback and retry result separately. Never infer commit order from client clocks. Confirm each procedure owns its expected transaction. Do not wrap public calls that reject caller transactions. No retired helper or invented test hook.
 - [ ] For each race establish overlap from server evidence, start B while A is outstanding, then collect both terminal results and C's fresh view. Repeat with reversed order on fresh identities. Distinguish a verified wait, documented refusal and rollback from success. Retry a refused or uncertain request only with the same identity and after reconciling durable state. Missing overlap or unprovable ordering leaves that schedule unqualified. Require an independently approved way to produce any otherwise unobservable window.
@@ -39,7 +42,9 @@ Sensitive receipts stay in the protected store under the [backup manifest's prot
 
 - [ ] This inventory is under separate live authority. Reconcile the entire population against absent, present and unclassifiable discriminator counts. Every stored summary with a present discriminator is in scope, and JSON null counts as present. Count valid v2, unsupported versions, legacy collisions and invalid v2 separately. Record legacy collisions separately even when values look valid. Unclassified rows are recorded. Resolve every discrepancy before rollout.
 - [ ] Cover key closure, required start/timestamps, canonical declarations, SQL absence versus JSON null, finite numerics, projection/decoder agreement, out-of-band writes and deployed-caller compatibility. Private data stays out of public receipts.
+
 A clean seed audit cannot satisfy this requirement.
+
 No inventory has run.
 
 ## Agent producer prerequisite
