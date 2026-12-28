@@ -4,7 +4,7 @@
 chain. Its first two arguments are the unchanged chain inputs and independent
 expectations. The remaining arguments are nullable protected numeric bytes and
 independent `{ numericDigest, query }` bindings. It performs no acquisition,
-warehouse operation or file access; capture and reporting belong to 3.6.
+warehouse operation or file access; protected-file admission and reporting belong to the 3.6 offline check; warehouse capture remains an operator observation.
 
 The numeric record uses the contract's ordered closed objects and the existing
 `baselineBytes` encoder. Capture must canonicalise rows before protecting bytes;
@@ -29,8 +29,7 @@ all predecessor duties and other corroborations remain, including
 rows, query references, private identifiers, digests or exception messages.
 
 This software evidence grants no acceptance, reconnection, deployment, restore,
-sync activation, live warehouse, hardware or merge authority. #576 remains open
-for 3.6 and the independent C0–C4 audit.
+sync activation, live warehouse, hardware or merge authority. The 3.6 protected offline check is documented in [c9-restore-target-cli.md](c9-restore-target-cli.md). #576 remains open pending the independent C0–C4 audit.
 
 The exact ordered root fields are `evidence`, `version`, `phase`, `attempt`,
 `target_db`, `baseline`, `preflight`, `continuity`, `session`, `transaction`,

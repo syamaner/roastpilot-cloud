@@ -204,3 +204,10 @@ it("QW-9: no numeric lock budget", () => {
   expect(lock).not.toMatch(budget);
   for (const bad of ["timeout 30 seconds", "timeout 1ms", "wait 2 minutes", "wait 3s"]) expect(lock + bad).toMatch(budget);
 });
+
+const numeric = read("c9-restore-numeric.md").replace(/\s+/g, " ");
+it.each(["remains open for 3.6", "capture and reporting belong to 3.6"])("QW-11 stale: %s", (stale) => { expect(numeric).not.toContain(stale); });
+it.each([
+  "The 3.6 protected offline check is documented in [c9-restore-target-cli.md](c9-restore-target-cli.md). #576 remains open pending the independent C0–C4 audit.",
+  "protected-file admission and reporting belong to the 3.6 offline check; warehouse capture remains an operator observation."
+])("QW-11 replacement: %s", (required) => { expect(numeric).toContain(required); });
