@@ -61,6 +61,13 @@ declare
   v_profile_name string;
   v_roast_level string;
   v_summary variant;
+  v_summary_keys array;
+  v_summary_key string;
+  v_unavailable array;
+  v_measurement_keys array default array_construct('first_crack_at_utc', 'beans_added_at_utc', 'beans_dropped_at_utc', 'total_roast_seconds', 'development_time_percent');
+  v_measurement variant;
+  v_rank int;
+  v_previous_rank int;
   v_operator_rating int;
   v_operator_notes string;
   v_contributed_to_learning boolean;
@@ -169,6 +176,78 @@ begin
   if (typeof(v_payload:contributed_to_learning) <> 'BOOLEAN'
       or typeof(v_payload:summary) <> 'OBJECT') then
     raise invalid_payload;
+  end if;
+
+  -- v2 create grammar; absence is declared, never inferred from raw null.
+  if (v_payload:summary:curated_version is not null) then
+    if (coalesce(typeof(v_payload:summary:curated_version) <> 'INTEGER', true)) then
+      raise invalid_payload;
+    end if;
+    if (coalesce(v_payload:summary:curated_version::number <> 2, true)) then
+      raise invalid_payload;
+    end if;
+    v_summary_keys := object_keys(v_payload:summary);
+    if (coalesce(array_size(v_summary_keys) > 8, true)) then
+      raise invalid_payload;
+    end if;
+    for v_summary_index in 0 to array_size(v_summary_keys) - 1 do
+      v_summary_key := get(v_summary_keys, v_summary_index)::string;
+      if (coalesce(v_summary_key not in ('curated_version', 'unavailable', 'started_at_utc', 'first_crack_at_utc', 'beans_added_at_utc', 'beans_dropped_at_utc', 'total_roast_seconds', 'development_time_percent'), true)) then
+        raise invalid_payload;
+      end if;
+    end for;
+    if (coalesce(typeof(v_payload:summary:unavailable) <> 'ARRAY', true)) then
+      raise invalid_payload;
+    end if;
+    v_unavailable := v_payload:summary:unavailable;
+    if (coalesce(array_size(v_unavailable) > 5, true)) then
+      raise invalid_payload;
+    end if;
+    v_previous_rank := -1;
+    if (array_size(v_unavailable) > 0) then
+      for v_unavailable_index in 0 to array_size(v_unavailable) - 1 do
+        v_measurement := get(v_unavailable, v_unavailable_index);
+        if (coalesce(typeof(v_measurement) <> 'VARCHAR', true)) then
+          raise invalid_payload;
+        end if;
+        v_rank := array_position(v_measurement, v_measurement_keys);
+        if (v_rank is null or coalesce(v_rank <= v_previous_rank, true)) then
+          raise invalid_payload;
+        end if;
+        v_previous_rank := v_rank;
+      end for;
+    end if;
+    if (coalesce(typeof(v_payload:summary:started_at_utc) <> 'VARCHAR', true)) then
+      raise invalid_payload;
+    end if;
+    if (coalesce(not regexp_like(v_payload:summary:started_at_utc::string, '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$'), true)
+        or try_to_timestamp_tz(v_payload:summary:started_at_utc::string) is null) then
+      raise invalid_payload;
+    end if;
+    for v_measurement_index in 0 to 4 do
+      v_summary_key := get(v_measurement_keys, v_measurement_index)::string;
+      v_measurement := get(v_payload:summary, v_summary_key);
+      if (array_contains(to_variant(v_summary_key), v_unavailable)) then
+        if (v_measurement is not null) then
+          raise invalid_payload;
+        end if;
+      elseif (v_measurement_index < 3) then
+        if (coalesce(typeof(v_measurement) <> 'VARCHAR', true)) then
+          raise invalid_payload;
+        end if;
+        if (coalesce(not regexp_like(v_measurement::string, '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$'), true)
+            or try_to_timestamp_tz(v_measurement::string) is null) then
+          raise invalid_payload;
+        end if;
+      else
+        if (coalesce(typeof(v_measurement) not in ('INTEGER', 'DECIMAL', 'DOUBLE'), true)) then
+          raise invalid_payload;
+        end if;
+        if (coalesce(v_measurement::double in ('NaN'::double, 'inf'::double, '-inf'::double), true)) then
+          raise invalid_payload;
+        end if;
+      end if;
+    end for;
   end if;
 
   if (typeof(v_payload:roasted_at_utc) not in ('VARCHAR', 'NULL_VALUE')) then

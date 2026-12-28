@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
+import { verifyCaptureEvidence } from "../scripts/c4/capture-evidence.mts";
 import * as exact from "../scripts/c4/restore-baseline-exact.mts";
 import { deriveBaseline, baselineBytes } from "../scripts/c4/restore-baseline.mts";
 import { reconcile, type EligibleResult } from "../scripts/c4/restore-reconciliation.mts";
@@ -221,4 +223,114 @@ it("retains opted-out telemetry and reviews in counts while binding independent 
   const present = ["A", "C"].map((id) => ({ row: hash(new TextEncoder().encode("roastpilot/c9-c4/roast-row/v1\n" + id)), present: id === "A" ? "111011" : "001010" })).sort((a, b) => a.row < b.row ? -1 : 1);
   expect(r.presence.rows).toEqual(present);
   const text = new TextDecoder().decode(result.bytes!); expect(text).toContain('"reference_summaries":[' + JSON.stringify(summary) + ']'); expect(text).toContain('"presence":{"rows":' + JSON.stringify(present) + '}');
+});
+
+
+describe("AC8 synthetic v2 six-path consumers (offline only)", () => {
+  const k5 = ["first_crack_at_utc", "beans_added_at_utc", "beans_dropped_at_utc", "total_roast_seconds", "development_time_percent"];
+  const observed = {
+    curated_version: 2, unavailable: [] as string[], started_at_utc: "1970-01-01T00:00:00Z",
+    beans_added_at_utc: "1970-01-01T00:00:03Z", first_crack_at_utc: "1970-01-01T00:00:10Z",
+    beans_dropped_at_utc: "1970-01-01T00:00:11Z", total_roast_seconds: 20, development_time_percent: 10,
+  };
+  function source(unavailable: string[] = []): Record<string, unknown> {
+    const summary: Record<string, unknown> = { ...observed, unavailable };
+    for (const key of unavailable) delete summary[key];
+    return summary;
+  }
+  function captureSource(f: Fixture, id: string, summary: Record<string, unknown>) {
+    // K5 and baseline use different orders: map by name. Version and marker
+    // fields remain in the synthetic source, outside protected evidence.
+    const roast = f.g.roasts.find((r) => r.id === id)!;
+    roast.paths = roast.paths.map(({ path }) => {
+      const value = summary[path];
+      return { path, state: !Object.hasOwn(summary, path) ? "absent" : value === null ? "null" : typeof value,
+        text: value === undefined || value === null ? null : String(value) };
+    });
+  }
+  function group(unavailableA: string[] = [], unavailableC: string[] = k5): Fixture {
+    const f = baselineFixture();
+    captureSource(f, "A", source(unavailableA)); captureSource(f, "C", source(unavailableC));
+    f.g.telemetry = ["A", "C"].flatMap((roast_id) => [
+      { roast_id, elapsed_s: "9", bean_temp_c: "90", raw_state: "OBJECT" },
+      { roast_id, elapsed_s: "11", bean_temp_c: "110", raw_state: "OBJECT" },
+    ]);
+    f.g.reviews = [{ roast_id: "A", score: 1 }, { roast_id: "A", score: 3 }, { roast_id: "C", score: 5 }];
+    return f;
+  }
+  const noSamples = {
+    first_crack_temp_avg_c: null, first_crack_temp_sample_variance: null, drop_temp_avg_c: null,
+    drop_temp_sample_variance: null, development_percent_avg: null, first_crack_time_avg_s: null, total_time_avg_s: null,
+  };
+  it("A-1 mixed availability counts every roast/review and keeps review weighting distinct from process samples", () => {
+    const result = record(group());
+    expect(result.counts).toMatchObject({ cloud_roasts: 2, tasting_reviews: 3, roast_telemetry: 4 });
+    expect(result.reference_summaries).toEqual([{
+      bean_origin: "synthetic-origin", roast_level: "synthetic-level", roast_count: 2, review_count: 3, avg_rating: "3",
+      first_crack_temp_avg_c: "90", first_crack_temp_sample_variance: null, drop_temp_avg_c: "110",
+      drop_temp_sample_variance: null, development_percent_avg: "10", first_crack_time_avg_s: "7", total_time_avg_s: "20", key_patterns: [],
+    }]);
+  });
+  it("A-1 all unavailable keeps non-zero roast and review counts with null numeric aggregates", () => {
+    const f = group(k5, k5), result = record(f);
+    expect(f.g.roasts.filter((r) => r.id !== "B").every((r) => r.paths.slice(1).every((p) => p.state === "absent"))).toBe(true);
+    expect(result.counts).toMatchObject({ cloud_roasts: 2, tasting_reviews: 3 });
+    expect(result.reference_summaries[0]).toEqual({ bean_origin: "synthetic-origin", roast_level: "synthetic-level",
+      roast_count: 2, review_count: 3, avg_rating: "3", ...noSamples, key_patterns: [] });
+  });
+  it("A-1 an observed event tie picks lower elapsed while an absent event contributes no temperature", () => {
+    const f = group(["beans_dropped_at_utc"], k5); f.g.telemetry.reverse();
+    expect(record(f).reference_summaries[0]).toMatchObject({ first_crack_temp_avg_c: "90", first_crack_time_avg_s: "7", drop_temp_avg_c: null });
+  });
+  it("A-1 consent withdrawal excludes the roast and all its reviews from learning aggregates", () => {
+    const f = group(); f.g.roasts.find((r) => r.id === "A")!.contributed_to_learning = false;
+    const result = record(f);
+    // Retained storage counts remain independent of learning consent.
+    expect(result.counts).toMatchObject({ cloud_roasts: 2, tasting_reviews: 3 });
+    expect(result.reference_summaries[0]).toMatchObject({ roast_count: 1, review_count: 1, avg_rating: "5", ...noSamples });
+  });
+  it("A-1 an empty contributing group keeps its grouping key with zero counts and null aggregates", () => {
+    const f = group(); for (const roast of f.g.roasts) roast.contributed_to_learning = false;
+    expect(record(f).reference_summaries).toEqual([{ bean_origin: "synthetic-origin", roast_level: "synthetic-level",
+      roast_count: 0, review_count: 0, avg_rating: null, ...noSamples, key_patterns: [] }]);
+  });
+  it("A-1 a one-sample group preserves existing null sample variance rendering", () => {
+    const f = group(); f.g.roasts.find((r) => r.id === "C")!.contributed_to_learning = false;
+    expect(record(f).reference_summaries[0]).toMatchObject({ roast_count: 1, review_count: 2, avg_rating: "2",
+      first_crack_temp_avg_c: "90", first_crack_temp_sample_variance: null, drop_temp_avg_c: "110", drop_temp_sample_variance: null });
+  });
+  it("A-2 six-path capture observes v2 absence versus JSON null; it does not verify extra fields", () => {
+    const f = group(), summary = source(["first_crack_at_utc", "development_time_percent"]);
+    expect(summary).toMatchObject({ curated_version: 2, unavailable: ["first_crack_at_utc", "development_time_percent"] });
+    captureSource(f, "A", summary); refresh(f);
+    // This six-path check does not verify extra fields, version or declaration
+    // grammar. It proves only existing path presence/counts, not SQL runtime.
+    expect(f.g.roasts[0].paths).toEqual([
+      { path: "started_at_utc", state: "string", text: observed.started_at_utc },
+      { path: "beans_added_at_utc", state: "string", text: observed.beans_added_at_utc },
+      { path: "first_crack_at_utc", state: "absent", text: null },
+      { path: "beans_dropped_at_utc", state: "string", text: observed.beans_dropped_at_utc },
+      { path: "development_time_percent", state: "absent", text: null },
+      { path: "total_roast_seconds", state: "number", text: "20" },
+    ]);
+    const row = hash(new TextEncoder().encode("roastpilot/c9-c4/roast-row/v1\nA"));
+    const check = (presence: string, counts: number[]) => {
+      const bytes = captureBytes(f);
+      expect(verifyCaptureEvidence(bytes, { cloud: f.u.cloud_commit, plan: f.u.plan_commit, sourceDb: f.u.source_db,
+        backup: f.u.backup, manifest: f.u.manifest })).toEqual({ verdict: "evidence_structurally_complete", capture: hash(bytes) });
+      expect(f.u.presence.rows.find((r) => r.row === row)!.present).toBe(presence);
+      expect(f.u.profiles[0].paths.map((p) => p.count)).toEqual(counts);
+      expect(new TextDecoder().decode(bytes)).not.toMatch(/curated_version|unavailable/);
+      expect(admission(f).eligible).toBe(true);
+    };
+    check("110101", [2, 2, 0, 1, 0, 1]);
+    captureSource(f, "A", { ...summary, first_crack_at_utc: null }); refresh(f);
+    expect(f.g.roasts[0].paths[2]).toEqual({ path: "first_crack_at_utc", state: "null", text: null });
+    check("111101", [2, 2, 1, 1, 0, 1]);
+    expect(record(f).reference_summaries[0].first_crack_temp_avg_c).toBeNull();
+  });
+  it("A-3 recompute SQL keeps its existing missing-path consumer without version or marker tokens", () => {
+    const sql = readFileSync(new URL("../snowflake/migrations/R__proc_recompute_summary.sql", import.meta.url), "utf8");
+    expect(sql).not.toMatch(/curated_version|unavailable/i);
+  });
 });

@@ -3,9 +3,13 @@ import {
   formatPercent,
   formatSeconds,
 } from "../lib/format";
-import type { Roast } from "@/lib/roast";
+import type { Measurement, Roast } from "@/lib/roast";
 import { beanLabel, roastDateLabel } from "../lib/roast-format";
 import { RoastThumbnail } from "./RoastThumbnail";
+
+function formatMeasurement<T>(measurement: Measurement<T>, format: (value: T) => string): string {
+  return measurement.status === "unavailable" ? "Unavailable" : format(measurement.value);
+}
 
 export function RoastHeadline({ roast }: { roast: Roast }) {
   const roastDate = roastDateLabel(roast);
@@ -31,23 +35,23 @@ export function RoastHeadline({ roast }: { roast: Roast }) {
       <dl className="grid grid-cols-2 gap-4 rounded-card border border-border bg-surface p-6 shadow-sm">
         <div>
           <dt className="text-sm text-foreground-muted">Total roast time</dt>
-          <dd>{formatSeconds(roast.stats.totalRoastSeconds)}</dd>
+          <dd>{formatMeasurement(roast.stats.totalRoastSeconds, formatSeconds)}</dd>
         </div>
         <div>
           <dt className="text-sm text-foreground-muted">First crack time</dt>
-          <dd>{formatSeconds(roast.stats.firstCrackSeconds)}</dd>
+          <dd>{formatMeasurement(roast.stats.firstCrackSeconds, formatSeconds)}</dd>
         </div>
         <div>
           <dt className="text-sm text-foreground-muted">First crack temp</dt>
-          <dd>{formatCelsius(roast.stats.firstCrackTempC)}</dd>
+          <dd>{formatMeasurement(roast.stats.firstCrackTempC, formatCelsius)}</dd>
         </div>
         <div>
           <dt className="text-sm text-foreground-muted">Drop temp</dt>
-          <dd>{formatCelsius(roast.stats.dropTempC)}</dd>
+          <dd>{formatMeasurement(roast.stats.dropTempC, formatCelsius)}</dd>
         </div>
         <div>
           <dt className="text-sm text-foreground-muted">Development %</dt>
-          <dd>{formatPercent(roast.stats.developmentTimePercent)}</dd>
+          <dd>{formatMeasurement(roast.stats.developmentTimePercent, formatPercent)}</dd>
         </div>
       </dl>
     </>

@@ -87,11 +87,11 @@ function roastFixture(overrides: Partial<Roast> = {}): Roast {
       },
     ],
     stats: {
-      totalRoastSeconds: 637.106,
-      firstCrackSeconds: 541.519,
-      developmentTimePercent: 15.003,
-      firstCrackTempC: 201.5,
-      dropTempC: 205,
+      totalRoastSeconds: { status: "available", value: 637.106 },
+      firstCrackSeconds: { status: "available", value: 541.519 },
+      developmentTimePercent: { status: "available", value: 15.003 },
+      firstCrackTempC: { status: "available", value: 201.5 },
+      dropTempC: { status: "available", value: 205 },
     },
     ...overrides,
   };
@@ -149,6 +149,23 @@ beforeEach(() => {
 });
 
 describe("roast OpenGraph image", () => {
+  it("P-2 v2 missing FC and development still produces an OG image", async () => {
+    const roast = roastFixture({ operator_rating: 1 });
+    roast.summary.first_crack_at_utc = null;
+    roast.summary.development_time_percent = null;
+    roast.stats.firstCrackSeconds = { status: "unavailable" };
+    roast.stats.firstCrackTempC = { status: "unavailable" };
+    roast.stats.developmentTimePercent = { status: "unavailable" };
+    roastMock.mockResolvedValue(roast);
+    ratingMock.mockResolvedValue({ reviewCount: 1, averageScore: 1 });
+    await Image({ params: Promise.resolve({ slug: DEMO_SLUG }) });
+    expect(imageResponseMock).toHaveBeenCalledOnce();
+    const element = imageResponseMock.mock.calls[0][0];
+    const markup = renderToStaticMarkup(element);
+    expect(markup).toContain("Ethiopia Guji");
+    expect(markup).not.toMatch(/NaN|Unavailable/);
+  });
+
   it("T14. renders bean, date, SQL aggregate rating, and the finite bean-temperature curve", () => {
     const roast = roastFixture({
       curve: [

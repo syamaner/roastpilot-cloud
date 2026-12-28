@@ -61,7 +61,7 @@ def test_cur1_summary_keys_exact_order_and_sources():
 
 def test_cur2_no_bare_summary_reference():
     assert re.search(r"\br\.summary(?!:)", SQL, re.IGNORECASE) is None
-    assert set(re.findall(r"r\.summary:([a-z_]+)", SQL)) <= set(O1)
+    assert set(re.findall(r"r\.summary:([a-z_]+)", SQL)) <= set(O1) | {"curated_version", "unavailable"}
 
 
 def test_cur3_guards_per_key():
@@ -132,4 +132,9 @@ def test_cur_slug_region_unchanged_except_app_qualifiers():
     expected = BASE_SLUG_REGION.replace("from roast_telemetry t", "from app.roast_telemetry t").replace("from cloud_roasts r", "from app.cloud_roasts r")
     start = RAW.index("create or replace secure view roast_by_slug")
     region = RAW[start:RAW.index(";\n", start) + 2]
-    assert region == expected
+    old_summary = expected[expected.index("  object_construct_keep_null("):expected.index(" as summary,")]
+    new_start = region.index("  case\n  when r.summary:curated_version")
+    new_end = region.index(" as summary,", new_start)
+    # Only the summary expression changes; curve, columns and privacy stay pinned.
+    assert region[:new_start] + old_summary + region[new_end:] == expected
+    assert region.count(old_summary) == 1
