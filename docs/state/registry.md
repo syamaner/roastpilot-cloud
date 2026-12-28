@@ -1063,7 +1063,7 @@ changes no activation authority.
 
 ### C9 delivery-state correction (Cloud c2ad512, after #604)
 
-Rows 1028–1032 above are the C0-time record and stay unchanged. "This PR" in row C9-C0 means #577.
+The historical C9-C0 through C9-C4 rows at base c2ad512 are the C0-time record and stay unchanged. "This PR" in row C9-C0 means #577.
 
 | Unit | Merged PRs (first-parent) | Software | Operator evidence | Activation |
 |---|---|---|---|---|
@@ -1074,7 +1074,7 @@ Rows 1028–1032 above are the C0-time record and stay unchanged. "This PR" in r
 | C4 | #585, #587, #588, #592, #593, #594, #595, #596, #597, #598, #601, #602, #603 | software merged in part | operator evidence pending | activation withheld |
 | curated v2 summary follow-up | #604 | software merged | operator evidence pending | activation withheld |
 
-This PR is checklist delivery, pending independent audit, recorded separately from the merged C4 software.
+The PR adding `docs/runbooks/c9-coordinated-write-qualification.md` delivers the checklist, pending independent audit, separately from the merged C4 software.
 The bound [Plan ff1eba10](https://github.com/syamaner/roastpilot-plan/blob/ff1eba10bd2ccc6693db446de1b4009da2c55b34/cloud-sync-plan.md) records D221 coordination, D222 GLOBAL, D223 deletion and stage residual, D226 credential and paging key, D228 uncached rendering and D229 legacy-cache completion.
 G1–G6 states are unchanged in the gate table above.
 Cloud #576 and Agent #955 remain OPEN pending independent audit.

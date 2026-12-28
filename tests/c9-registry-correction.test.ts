@@ -13,7 +13,7 @@ const digest = (text: string) => createHash("sha256").update(text).digest("hex")
 // Derived from the pinned c2ad512 base before editing.
 const c9Digest = "7f00c9db3276f1f630085d2b0a12e73b4ee1b85dc3fdd55197c8ee7d099593c4";
 const baseDigest = "46a5d0d7411405f68ea435704fb615fd33eff90953276e7294eee856b76a096a";
-const claim = /(?<!\bno )\b(?:G[1-6](?:[–-]G?[1-6])?|(?:all\s+)?gates?)[`\s]+(?:(?:is|are|has|have|was|were|has been|have been)[`\s]+)?(?:complete(?:d)?|qualified|verified|passed|cleared)\b|(?<!\bno )\b(?:trials?|inventory)[`\s]+(?:(?:has|have|was|were|has been|have been|is|are)[`\s]+)?(?:run|ran|executed|complete(?:d)?|passed)\b|\b(?:rollout|activation|deployment)[`\s]+(?:(?:is|was|has|has been)[`\s]+)?(?:complete(?:d)?|enabled|approved|verified|granted|passed)\b|\bcloud\s+sync\s+(?:is|stays|was|has been)\s+(?:now\s+)?(?:on|active|enabled|live)\b|(?:\bC9(?:\s+delivery)?|#576)\s+(?:(?:is|was|has been)\s+)?complete(?:d)?\b/i;
+const claim = /(?<!\bno )\b(?:G[1-6](?:[–-]G?[1-6])?|(?:all\s+)?gates?)[`\s]+(?:(?:is|are|has|have|was|were|has been|have been)[`\s]+)?(?:now[`\s]+)?(?:complete(?:d)?|qualified|verified|passed|cleared|performed)\b|(?<!\bno )\b(?:trials?|inventory)[`\s]+(?:(?:has|have|was|were|has been|have been|is|are)[`\s]+)?(?:run|ran|executed|complete(?:d)?|passed)\b|\b(?:rollout|activation|deployment)[`\s]+(?:(?:is|was|has|has been)[`\s]+)?(?:complete(?:d)?|enabled|approved|verified|granted|passed)\b|\bcloud\s+sync\s+(?:is|stays|was|has been)\s+(?:now\s+)?(?:on|active|enabled|live|activated)\b|(?:\bC9(?:\s+delivery)?|#576)\s+(?:(?:is|was|has been)\s+)?(?:complete(?:d)?|verified)\b|\bwe\s+ran\s+the\s+trial\b/i;
 
 it("RG-1: historical C9 bytes", () => {
   expect(start).toBeGreaterThan(0);
@@ -46,8 +46,8 @@ it.each([
   "| C3 | #583, #584 | software merged | operator evidence pending | activation withheld |",
   "| C4 | #585, #587, #588, #592, #593, #594, #595, #596, #597, #598, #601, #602, #603 | software merged in part | operator evidence pending | activation withheld |",
   "| curated v2 summary follow-up | #604 | software merged | operator evidence pending | activation withheld |",
-  "Rows 1028–1032 above are the C0-time record and stay unchanged. \"This PR\" in row C9-C0 means #577.",
-  "This PR is checklist delivery, pending independent audit, recorded separately from the merged C4 software.",
+  "The historical C9-C0 through C9-C4 rows at base c2ad512 are the C0-time record and stay unchanged. \"This PR\" in row C9-C0 means #577.",
+  "The PR adding `docs/runbooks/c9-coordinated-write-qualification.md` delivers the checklist, pending independent audit, separately from the merged C4 software.",
   "D221 coordination",
   "D222 GLOBAL",
   "D223 deletion and stage residual",
@@ -114,7 +114,12 @@ it.each([
   "Cloud sync is now live.",
   "Activation has been granted.",
   "C9 delivery is complete.",
-  "#576 is complete."
+  "#576 is complete.",
+  "G1–G6 have been performed.",
+  "C9 is verified.",
+  "G1 is now complete.",
+  "Cloud sync has been activated.",
+  "We ran the trial."
 ])("RG-5 control: %s", (bad) => { expect(correction + "\n" + bad).toMatch(claim); });
 it.each([
   "No trial has run.",
@@ -124,5 +129,5 @@ it.each([
 ])("RG-5 negative: %s", (good) => { expect(good).not.toMatch(claim); });
 
 it("RG-7: exact approved correction subsection bytes", () => {
-  expect(digest(correction)).toBe("51885c9b8e2170b03e09537f9df42c06eb383dab00c50cefbc5127f0560e1f2b");
+  expect(digest(correction)).toBe("9b4d96e72d022bbdd7cc5f35a6246f0d12757c592480acb85f25315579d25f35");
 });

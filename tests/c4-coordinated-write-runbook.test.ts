@@ -5,8 +5,8 @@ import { expect, it } from "vitest";
 
 const read = (file: string) => readFileSync(new URL(`../docs/runbooks/${file}`, import.meta.url), "utf8");
 const book = read("c9-coordinated-write-qualification.md");
-const recipe = /```|~~~|\b(?:call|grant|put|remove|alter)\b|(?:^|\n)\s*[$>]\s*|\bcommit(?=[`;]|[ \t]*$)|\bselect[`\s]+\S+|\bupdate[`\s]+\S+[`\s]+set\b|\b(?:insert|update|delete|merge|create|drop|truncate)[`\s]+(?:into|from|table|procedure|database|schema|role|warehouse)\b|\bcreate[`\s]+or[`\s]+replace\b|\b(?:show[`\s]+parameters|copy[`\s]+into|execute[`\s]+immediate|revoke[`\s]+usage)\b|\b(?:sudo[`\s]+)?(?:pnpm|npm|npx|node|python(?:3)?|snow|schemachange|gh|curl|vercel|git)[`\s]+\S+|\b(?:deploy|deployment)\s+(?:command|recipe)|\bdeploy\s+(?:to|now|production|preview|the)\b/im;
-const claim = /(?<!\bno )\b(?:G[1-6](?:[–-]G?[1-6])?|(?:all\s+)?gates?)[`\s]+(?:(?:is|are|has|have|was|were|has been|have been)[`\s]+)?(?:complete(?:d)?|qualified|verified|passed|cleared)\b|(?<!\bno )\b(?:trials?|inventory)[`\s]+(?:(?:has|have|was|were|has been|have been|is|are)[`\s]+)?(?:run|ran|executed|complete(?:d)?|passed)\b|\b(?:rollout|activation|deployment)[`\s]+(?:(?:is|was|has|has been)[`\s]+)?(?:complete(?:d)?|enabled|approved|verified|granted|passed)\b|\bcloud\s+sync\s+(?:is|stays|was|has been)\s+(?:now\s+)?(?:on|active|enabled|live)\b|(?:\bC9(?:\s+delivery)?|#576)\s+(?:(?:is|was|has been)\s+)?complete(?:d)?\b/i;
+const recipe = /```|~~~|\b(?:call|grant|put|remove|alter)\b|(?:^|\n)\s*[$>]\s*|\b(?:commit|rollback)(?=[`;]|[ \t]*$)|\bbegin[`\s]+transaction\b|\buse[`\s]+role\b|\bselect[`\s]+\S+|\bupdate[`\s]+\S+[`\s]+set\b|\b(?:insert|update|delete|merge|create|drop|truncate)[`\s]+(?:into|from|table|procedure|database|schema|role|warehouse)\b|\bcreate[`\s]+or[`\s]+replace\b|\b(?:show[`\s]+(?:parameters|grants)|copy[`\s]+into|execute[`\s]+immediate|revoke[`\s]+usage)\b|\b(?:sudo[`\s]+)?(?:pnpm|npm|npx|snowsql|yarn|bash|node|python(?:3)?|snow|schemachange|gh|curl|vercel|git)[`\s]+\S+|\b(?:deploy|deployment)\s+(?:command|recipe)|\bdeploy\s+(?:to|now|production|preview|the)\b/im;
+const claim = /(?<!\bno )\b(?:G[1-6](?:[–-]G?[1-6])?|(?:all\s+)?gates?)[`\s]+(?:(?:is|are|has|have|was|were|has been|have been)[`\s]+)?(?:now[`\s]+)?(?:complete(?:d)?|qualified|verified|passed|cleared|performed)\b|(?<!\bno )\b(?:trials?|inventory)[`\s]+(?:(?:has|have|was|were|has been|have been|is|are)[`\s]+)?(?:run|ran|executed|complete(?:d)?|passed)\b|\b(?:rollout|activation|deployment)[`\s]+(?:(?:is|was|has|has been)[`\s]+)?(?:complete(?:d)?|enabled|approved|verified|granted|passed)\b|\bcloud\s+sync\s+(?:is|stays|was|has been)\s+(?:now\s+)?(?:on|active|enabled|live|activated)\b|(?:\bC9(?:\s+delivery)?|#576)\s+(?:(?:is|was|has been)\s+)?(?:complete(?:d)?|verified)\b|\bwe\s+ran\s+the\s+trial\b/i;
 
 it.each([
   "This checklist records evidence for a later separately authorised synthetic DEV trial and gives no live execution authority.",
@@ -49,6 +49,7 @@ it.each([
   "Resolve every discrepancy before rollout.",
   "Cover key closure, required start/timestamps, canonical declarations, SQL absence versus JSON null, finite numerics, projection/decoder agreement, out-of-band writes and deployed-caller compatibility.",
   "Private data stays out of public receipts.",
+  "All inventory details and discrepancy receipts stay only in protected evidence under the full shared-report exclusion rule above.",
   "A clean seed audit cannot satisfy this requirement.",
   "No inventory has run."
 ])("QW-6: %s", (required) => {
@@ -91,9 +92,9 @@ it.each([
   "- [ ] Establish two genuinely independent connections and fresh observer reads. Verify `READ_CONSISTENCY_MODE=GLOBAL` only through a mechanism separately approved for G1. If it is absent, changes or cannot be verified, qualification fails closed and the decision returns to the operator. Verify transaction continuity across coordination. Verify exactly one coordination row and permitted procedure access, no unintended direct writer or public read grants. Verify submit_review resolves its intended recomputation in the owner context. Never adjust the account or expand permissions to make a test pass.",
   "- [ ] Capture initial committed state, bound each request and its input revision, record actual server query and transaction identities, server ordering evidence, terminal result, received response, fresh independent readback and retry result separately. Never infer commit order from client clocks. Confirm each procedure owns its expected transaction. Do not wrap public calls that reject caller transactions. No retired helper or invented test hook.",
   "- [ ] For each race establish overlap from server evidence, start B while A is outstanding, then collect both terminal results and C's fresh view. Repeat with reversed order on fresh identities. Distinguish a verified wait, documented refusal and rollback from success. Retry a refused or uncertain request only with the same identity and after reconciling durable state. Missing overlap or unprovable ordering leaves that schedule unqualified. Require an independently approved way to produce any otherwise unobservable window.",
-  "- [ ] Reconcile all attempts against observer snapshots and independent expected results. Preserve exact counts and group keys, nullable metrics, nearest binary64 ties to even, equivalent signed zeros and sample temperature standard deviation. Any difference stops qualification. Retain the 3.5 numeric rule and the 3.6 local limits unchanged.",
+  "- [ ] Reconcile all attempts against observer snapshots and independent expected results. Preserve exact counts and group keys, nullable metrics, nearest binary64 ties to even, equivalent signed zeros and sample temperature standard deviation. Any difference stops qualification. Retain the 3.5 numeric rule and the 3.6 local limits unchanged. The 3.5 numeric rule is in [numeric verification](c9-restore-numeric.md); the 3.6 local limits are in the [protected offline check](c9-restore-target-cli.md).",
   "- [ ] A contradiction, missing proof, unqualified consistency, unsupported owner execution, uncertain commit or unobserved race prevents a pass. Record the affected case and preserve evidence. Do not retry under a fresh identity to hide uncertainty. Apply existing approved isolation and recovery instructions where applicable.",
-  "- [ ] Bind the protected record to one approved synthetic target, software and migration revisions, role inventory, session identities A and B, independent observer C, test cohort, clock source, operation IDs and evidence owner. Use separate disposable identities per case. Keep sensitive receipts in protected evidence only. No real roasts, credentials, raw notes, public identifiers or stage paths in shared reports.",
+  "- [ ] Bind the protected record to one approved synthetic target, software and migration revisions, role inventory, session identities A and B, independent observer C, test cohort, clock source, operation IDs and evidence owner. Use separate disposable identities per case. Keep sensitive receipts in protected evidence only. Apply the full shared-report exclusion rule above.",
   "- [ ] Separate operator verification of cleanup, retention, deployment inventory, G2 legacy callers and key formats, packaging, credentials, deployment and activation. No gate is cleared by this checklist."
 ])("QW conditions: %s", (required) => {
   expect(book).toContain(required);
@@ -162,7 +163,24 @@ it.each([
   "TRUNCATE TABLE x",
   "COPY INTO x",
   "EXECUTE IMMEDIATE statement",
-  "REVOKE USAGE ON DATABASE x"
+  "REVOKE USAGE ON DATABASE x",
+  "BEGIN TRANSACTION",
+  "ROLLBACK",
+  "ROLLBACK;",
+  "Use `ROLLBACK` next.",
+  "USE ROLE operator_role",
+  "SHOW GRANTS",
+  "snowsql -f migration.sql",
+  "yarn deploy",
+  "bash deploy.sh",
+  "$",
+  ">",
+  "gh workflow run deploy",
+  "curl https://example.invalid/deploy",
+  "git push",
+  "node deploy.js",
+  "vercel deploy",
+  "sudo npm run deploy"
 ])("QW-4 control: %s", (bad) => {
   expect(book + "\n" + bad).toMatch(recipe);
 });
@@ -172,7 +190,9 @@ it.each([
   "Compare the selected sample.",
   "Record removal separately.",
   "A wait may precede a verified commit.",
-  "Never infer commit order from client clocks."
+  "Never infer commit order from client clocks.",
+  "Distinguish documented refusal and rollback from success.",
+  "Record rollback separately."
 ])("QW-4 benign: %s", (good) => { expect(good).not.toMatch(recipe); });
 
 it("QW-5: no positive completion claim", () => { expect(book).not.toMatch(claim); });
@@ -206,7 +226,12 @@ it.each([
   "Cloud sync is now live.",
   "Activation has been granted.",
   "C9 delivery is complete.",
-  "#576 is complete."
+  "#576 is complete.",
+  "G1–G6 have been performed.",
+  "C9 is verified.",
+  "G1 is now complete.",
+  "Cloud sync has been activated.",
+  "We ran the trial."
 ])("QW-5 control: %s", (bad) => { expect(book + "\n" + bad).toMatch(claim); });
 it.each([
   "No trial has run.",
@@ -224,7 +249,8 @@ const lock = book.split("\n").find((line) => line.startsWith("- [ ] Record lock 
 it.each([
   "missing or duplicate coordination row",
   "lock wait",
-  "timeout",
+  "missing or duplicate coordination row, lock wait, timeout and deadlock",
+  "A missing or duplicate coordination row fails qualification.",
   "deadlock",
   "never a pass alone",
   "None alone establishes success, refusal or rollback.",
@@ -249,5 +275,5 @@ it.each([
 ])("QW-11 replacement: %s", (required) => { expect(numeric).toContain(required); });
 
 it("QW-12: complete approved checklist bytes", () => {
-  expect(createHash("sha256").update(book).digest("hex")).toBe("cf119588b2d0a6e2b38349e0ed562a2386ab6b2dfe70648c73a81a9e1685d982");
+  expect(createHash("sha256").update(book).digest("hex")).toBe("ad588dd7067c25e797a4ac80fe309f18fbd89d2ea558765698355696e0a14bb7");
 });
