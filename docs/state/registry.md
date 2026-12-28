@@ -1080,6 +1080,31 @@ G1–G6 states are unchanged in the gate table above.
 Cloud #576 and Agent #955 remain OPEN pending independent audit.
 The factory remains decommissioned. This correction grants no pipeline powers.
 
+### C9 software-audit reconciliation (Cloud d70d7d45, after #605)
+
+This additive entry follows the #604-era correction above, which stays unchanged. Its "software merged in part" C4 row and its "pending independent audit" statements are historical records of the state before #605 and the audit below. The following entry gives the current status.
+
+#605 preserved the C0-time bytes and added that correction. Its reviewed head `44fd7e11` and squash share tree `02fc4a6d3b282f77252bbb6876cf30e77378e974`, with sole squash parent `c2ad512e`.
+
+The independent static and supplemental software audit recorded on Cloud #576 (comment 8150414981) covered Cloud `d70d7d455ad3c676f4589b13b47cc10e74ddc129` against Plan `ff1eba10bd2ccc6693db446de1b4009da2c55b34` and found no current software defect against the ratified C0–C4 requirements.
+
+C4 offline software is delivered by #585, #587, #588, #592–#598, #601–#603 and #605. It covers offline instruments and qualification procedures only. The coordinated-write trial is a checklist with no live result.
+
+Remaining duties before rollout, carried from the audit
+
+- A separate v2 inventory, including legacy collisions, precedes rollout. The seed audit cannot substitute for it.
+- Agent exports stay closed and versioned and prove clock alignment before any v2 upload.
+- Agent E1/E2/E3 create with `operator_notes` as JSON null and send private note intent as a separate versioned field patch. Initial null never acknowledges local text. Rejected notes stay local and visibly unsynced without blocking sharing or newer consent. Explicit clear stays distinct from omission, and acknowledgement binds to the current per-field intent, including on retry after a lost create response.
+- G1 must verify owner-context support, transaction continuity, visibility and recomputation for account-level GLOBAL inspection under owner contract SHA-256 `a307d9c90e6f262f5d2216051a30652ac753d4fd2dee47c3a549e76d2e3fc2f6`. G5 retains that prerequisite. No fallback or privilege expansion is authorised.
+- Exact numeric disagreement stops qualification. No tolerance exists.
+- Actual Agent caching and refresh remain outstanding. Feedback is read only through authenticated HTTP.
+- Existing appliance SELECT access to private notes and reviewer IP hashes, and stage READ/WRITE, are rollout risks. A least-privilege review precedes G1/G2, covering stage removal and overwrite, legacy callers, alternate paths and operational roles.
+
+Cloud #576 and Agent #955 remain OPEN. A separate approval governs merge of this entry and any #576 disposition.
+G1–G6 remain operator-only and unperformed in the gate table above, and cloud sync stays off.
+This entry claims no deployment, qualification, credential provisioning, grant change, feature activation, hardware, production or end-to-end readiness.
+The factory remains decommissioned. This entry grants no pipeline powers.
+
 ## Epic order
 
 C1 Scaffold → F1 Factory → C2 Schema → C3 Sync → C4 Public page → C5 Reviews

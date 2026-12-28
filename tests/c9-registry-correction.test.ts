@@ -8,7 +8,13 @@ const heading = "### C9 delivery-state correction (Cloud c2ad512, after #604)";
 const start = registry.indexOf("## C9 Cloud sync server (D220)");
 const endMarker = "changes no activation authority.\n";
 const end = registry.indexOf(endMarker, start) + endMarker.length;
-const correction = registry.slice(registry.indexOf(heading), registry.indexOf("## Epic order"));
+const closeoutHeading = "### C9 software-audit reconciliation (Cloud d70d7d45, after #605)";
+const correctionStart = registry.indexOf(heading);
+const closeoutStart = registry.indexOf(closeoutHeading);
+const epicIdx = registry.indexOf("## Epic order");
+const validPositions = correctionStart >= 0 && closeoutStart > correctionStart && epicIdx > closeoutStart;
+const correction = validPositions ? registry.slice(correctionStart, closeoutStart) : "";
+const closeout = validPositions ? registry.slice(closeoutStart, epicIdx) : "";
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 // Derived from the pinned c2ad512 base before editing.
 const c9Digest = "7f00c9db3276f1f630085d2b0a12e73b4ee1b85dc3fdd55197c8ee7d099593c4";
@@ -64,9 +70,9 @@ it("RG-5: no gate rows, qualification or positive completion claim", () => {
   expect(correction).not.toMatch(/\bqualified\b/i);
   expect(correction).not.toMatch(claim);
 });
-it("RG-6: removing only the insertion restores every base byte", () => {
+it("RG-6: removing both additions restores every base byte", () => {
   expect(correction.startsWith(heading + "\n")).toBe(true);
-  expect(digest(registry.replace(correction, ""))).toBe(baseDigest);
+  expect(digest(registry.slice(0, correctionStart) + registry.slice(epicIdx))).toBe(baseDigest);
 });
 it.each([
   "~~**C2 onward**: factory-first~~ — **RETIRED.**",
@@ -130,4 +136,95 @@ it.each([
 
 it("RG-7: exact approved correction subsection bytes", () => {
   expect(digest(correction)).toBe("9b4d96e72d022bbdd7cc5f35a6246f0d12757c592480acb85f25315579d25f35");
+});
+
+const prePrDigest = "2137c9cefdf7f8235554972760f3252d73271448336f8c41d2039726a070c9b9";
+const closeoutDigest = "d6ad5c38a31d652f3f8da96ca6f31bc97de360e8fc35d2f9a493f010bab7363c";
+const gateRow = /\|\s*G[1-6]\s*\|/;
+const qualified = /\bqualified\b/i;
+const closure = /(?:#576|#955|\bC9\b|\bintegration\b)\s+(?:(?:is|was|are|has been|have been|now)\s+)*(?:closed|complete(?:d)?|done|finished)\b/i;
+const stateWord = /\b(?:complete|completed|qualified|deployed|activated|enabled|approved|granted)\b/i;
+
+it("RG-8: removing the closeout restores every pre-PR byte", () => {
+  expect(digest(registry.slice(0, closeoutStart) + registry.slice(epicIdx))).toBe(prePrDigest);
+});
+
+it("RG-9: unique headings have valid positions and contiguous extraction boundaries", () => {
+  expect(correctionStart).toBeGreaterThanOrEqual(0);
+  expect(closeoutStart).toBeGreaterThan(correctionStart);
+  expect(epicIdx).toBeGreaterThan(closeoutStart);
+  expect(registry.split(heading)).toHaveLength(2);
+  expect(registry.split(closeoutHeading)).toHaveLength(2);
+  expect(registry.split("\n## Epic order\n")).toHaveLength(2);
+  expect(correctionStart + correction.length).toBe(closeoutStart);
+  expect(closeoutStart + closeout.length).toBe(epicIdx);
+  expect(closeout.startsWith(closeoutHeading + "\n\n")).toBe(true);
+  expect(closeout.endsWith(".\n\n")).toBe(true);
+  expect(closeoutStart).toBeGreaterThanOrEqual(end);
+});
+
+it.each([
+  "#605",
+  "02fc4a6d3b282f77252bbb6876cf30e77378e974",
+  "c2ad512e",
+  "8150414981",
+  "d70d7d455ad3c676f4589b13b47cc10e74ddc129",
+  "ff1eba10bd2ccc6693db446de1b4009da2c55b34",
+  "C4 offline software is delivered",
+  "\"software merged in part\"",
+  "are historical records",
+  "The following entry gives the current status.",
+  "- A separate v2 inventory, including legacy collisions, precedes rollout. The seed audit cannot substitute for it.",
+  "- Agent exports stay closed and versioned and prove clock alignment before any v2 upload.",
+  "- Agent E1/E2/E3 create with `operator_notes` as JSON null and send private note intent as a separate versioned field patch. Initial null never acknowledges local text. Rejected notes stay local and visibly unsynced without blocking sharing or newer consent. Explicit clear stays distinct from omission, and acknowledgement binds to the current per-field intent, including on retry after a lost create response.",
+  "- G1 must verify owner-context support, transaction continuity, visibility and recomputation for account-level GLOBAL inspection under owner contract SHA-256 `a307d9c90e6f262f5d2216051a30652ac753d4fd2dee47c3a549e76d2e3fc2f6`. G5 retains that prerequisite. No fallback or privilege expansion is authorised.",
+  "- Exact numeric disagreement stops qualification. No tolerance exists.",
+  "- Actual Agent caching and refresh remain outstanding. Feedback is read only through authenticated HTTP.",
+  "- Existing appliance SELECT access to private notes and reviewer IP hashes, and stage READ/WRITE, are rollout risks. A least-privilege review precedes G1/G2, covering stage removal and overwrite, legacy callers, alternate paths and operational roles.",
+  "a307d9c90e6f262f5d2216051a30652ac753d4fd2dee47c3a549e76d2e3fc2f6",
+  "Cloud #576 and Agent #955 remain OPEN.",
+  "A separate approval governs merge",
+  "G1–G6 remain operator-only and unperformed",
+  "cloud sync stays off",
+  "This entry claims no deployment, qualification, credential provisioning, grant change, feature activation, hardware, production or end-to-end readiness.",
+  "The factory remains decommissioned. This entry grants no pipeline powers."
+])("RG-10: required closeout content: %s", (required) => {
+  expect(closeout).toContain(required);
+});
+
+it.each([
+  ["claim", claim],
+  ["gate row", gateRow],
+  ["qualified", qualified],
+  ["closure", closure],
+  ["state word", stateWord]
+] as const)("RG-11: no forbidden %s in closeout", (_name, pattern) => {
+  expect(closeout).not.toMatch(pattern);
+});
+
+it.each([
+  ["claim", claim, "Cloud sync is enabled."],
+  ["gate row", gateRow, "| G1 | operator-only; not performed |"],
+  ["qualified", qualified, "G3 is qualified."],
+  ["closure", closure, "#576 is closed."],
+  ["closure", closure, "#955 has been closed."],
+  ["closure", closure, "C9 is done."],
+  ["closure", closure, "The integration is complete."],
+  ["closure", closure, "C9 integration complete."],
+  ["state word", stateWord, "Deployment is enabled."],
+  ["state word", stateWord, "Sync activated."],
+  ["state word", stateWord, "G3 is qualified."]
+] as const)("RG-11: %s control: %s %s", (_name, pattern, bad) => {
+  expect(closeout + "\n" + bad).toMatch(pattern);
+});
+
+it.each([
+  "Cloud #576 and Agent #955 remain OPEN.",
+  "Agent exports stay closed and versioned"
+])("RG-11: closure negative: %s", (good) => {
+  expect(good).not.toMatch(closure);
+});
+
+it("RG-12: exact approved closeout subsection bytes", () => {
+  expect(digest(closeout)).toBe(closeoutDigest);
 });
