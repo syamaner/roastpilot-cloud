@@ -144,6 +144,7 @@ const gateRow = /\|\s*G[1-6]\s*\|/;
 const qualified = /\bqualified\b/i;
 const closure = /(?:#576|#955|\bC9\b|\bintegration\b)\s+(?:(?:is|was|are|has been|have been|now)\s+)*(?:closed|complete(?:d)?|done|finished)\b/i;
 const stateWord = /\b(?:complete|completed|qualified|deployed|activated|enabled|approved|granted)\b/i;
+const affirmativeClaim = /(?:\b(?:C9(?:\s+(?:delivery|integration))?|(?:cloud\s+)?sync|rollout|activation|deployment|integration|G[1-6](?:[–-]G?[1-6])?|(?:all\s+)?gates?)\b|#(?:576|955)\b)[`\s]+(?:(?:is|are|was|were|has|have|been|now|may|can|be)[`\s]+)*(?:shipped|released|resolved|closed|done|satisfied|met|ready|live|on|begin|proceed)\b|\bcloses?\s+#(?:576|955)\b|\bready\b/i;
 
 it("RG-8: removing the closeout restores every pre-PR byte", () => {
   expect(digest(registry.slice(0, closeoutStart) + registry.slice(epicIdx))).toBe(prePrDigest);
@@ -165,6 +166,8 @@ it("RG-9: unique headings have valid positions and contiguous extraction boundar
 
 it.each([
   "#605",
+  "#605 preserved the C0-time bytes and added that correction.",
+  "C4 offline software is delivered by #585, #587, #588, #592–#598, #601–#603 and #605.",
   "02fc4a6d3b282f77252bbb6876cf30e77378e974",
   "c2ad512e",
   "8150414981",
@@ -197,7 +200,8 @@ it.each([
   ["gate row", gateRow],
   ["qualified", qualified],
   ["closure", closure],
-  ["state word", stateWord]
+  ["state word", stateWord],
+  ["affirmative claim", affirmativeClaim]
 ] as const)("RG-11: no forbidden %s in closeout", (_name, pattern) => {
   expect(closeout).not.toMatch(pattern);
 });
@@ -223,6 +227,40 @@ it.each([
   "Agent exports stay closed and versioned"
 ])("RG-11: closure negative: %s", (good) => {
   expect(good).not.toMatch(closure);
+});
+
+it.each([
+  ["c9-shipped", "C9 shipped."],
+  ["rollout-may-begin", "Rollout may begin."],
+  ["576-resolved", "#576 resolved."],
+  ["gates-done", "G1–G6 are done."],
+  ["sync-on", "Sync is on."],
+  ["c9-live", "C9 is live."],
+  ["rollout-can-proceed", "Rollout can proceed."],
+  ["576-may-close", "#576 may be closed."],
+  ["576-closes", "Closes #576."],
+  ["955-resolved", "#955 resolved."],
+  ["955-may-close", "#955 may be closed."],
+  ["955-closes", "Closes #955."],
+  ["c9-released", "C9 is released."],
+  ["gates-satisfied", "G1–G6 are satisfied."],
+  ["gate-met", "G1 is met."],
+  ["rollout-ready", "Rollout is ready."],
+  ["standalone-ready", "Ready."]
+])("RG-11: affirmative claim control: %s", (_name, bad) => {
+  expect(closeout + "\n" + bad).toMatch(affirmativeClaim);
+});
+
+it.each([
+  ["issues-open", "Cloud #576 and Agent #955 remain OPEN."],
+  ["exports-versioned", "Agent exports stay closed and versioned"],
+  ["software-delivered", "C4 offline software is delivered by #585, #587, #588, #592–#598, #601–#603 and #605."],
+  ["no-live-result", "The coordinated-write trial is a checklist with no live result."],
+  ["gates-unperformed-sync-off", "G1–G6 remain operator-only and unperformed in the gate table above, and cloud sync stays off."],
+  ["no-readiness", "This entry claims no deployment, qualification, credential provisioning, grant change, feature activation, hardware, production or end-to-end readiness."],
+  ["merge-separate-approval", "A separate approval governs merge of this entry and any #576 disposition."]
+])("RG-11: affirmative claim benign: %s", (_name, good) => {
+  expect(good).not.toMatch(affirmativeClaim);
 });
 
 it("RG-12: exact approved closeout subsection bytes", () => {
